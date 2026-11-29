@@ -82,6 +82,7 @@ const families = {
   "polar": 13,
   "windrose": 13,
   "radialbar": 5,
+  "gantt": 1,
 } as const;
 const cartesianGroups: readonly number[] = [0,1,2,6,7,8,9];
 type FamilyGroups = typeof families;

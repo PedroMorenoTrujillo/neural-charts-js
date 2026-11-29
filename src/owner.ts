@@ -170,6 +170,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   let focusFrame: PlanFrame | undefined;
   let focusDetail: ReturnType<typeof observationDetails>;
   let intervalFocus: ReturnType<typeof intervalLabelBounds> | undefined;
+  let ganttTaskLabels: ReadonlyMap<string, string> | undefined;
   const focusBySeries = new Map<string, {
     bars: ReturnType<typeof observationBars>; circles: ReturnType<typeof observationCircles>;
   }>();
@@ -223,7 +224,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       focusBySeries.clear();
       focusFrame = frame;
       focusDetail = observationDetails(frame);
-      intervalFocus = frame.family === 'xrange' ? intervalLabelBounds(frame) : undefined;
+      intervalFocus = frame.family === 'xrange' || frame.family === 'gantt' ? intervalLabelBounds(frame) : undefined;
     }
     const {seriesId, pointId} = o.id;
     let geometry = focusBySeries.get(seriesId);
@@ -424,12 +425,16 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (o.interval) {
       const {type, start, end, completed, duration} = o.interval;
       const coordinate = type === 'time' ? dateFormatter(options) : displayNumber;
+      const task = o.gantt;
+      const dependencies = task?.dependencies.length ? measurement(labels.predecessors,
+        task.dependencies.map(id => ganttTaskLabels?.get(id) ?? id).join(', '), displayNumber) : '';
+      if (task?.milestone) return labels.milestone + ': ' + coordinate(start) + dependencies;
       const displayDuration = type === 'time' ? formatTimeDuration(options, duration) : format(duration);
       return labels.duration + ': ' + displayDuration
         + measurement(labels.intervalStart, start, coordinate)
         + measurement(labels.intervalEnd, end, coordinate)
         + (completed == null ? '' : measurement(labels.completed, displayNumber(completed * 100) + '%', displayNumber))
-        + (o.flame ? measurement(labels.selfDuration, o.flame.selfDuration, format) : '');
+        + (o.flame ? measurement(labels.selfDuration, o.flame.selfDuration, format) : '') + dependencies;
     }
     if (o.minimumValue !== undefined && o.maximumValue !== undefined && o.medianValue !== undefined) {
       return range(o.minimumValue, o.maximumValue) + measurement(labels.median, o.medianValue, format)
@@ -466,6 +471,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   }
   function observationText(observation: PlanObservation, label = observation.label): string {
     if (observation.event) return observation.event.title + '\n' + pointMeasurements(observation);
+    if (observation.gantt) return label + '\n' + pointMeasurements(observation);
     return label + ' · ' + observation.seriesName + ': ' + pointMeasurements(observation);
   }
   function measurement(name: string, value: number | string | null, format: (value: number) => string): string {
@@ -688,6 +694,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const replayed = options.animation?.revision !== o.animation?.revision && o.animation?.revision !== undefined;
     if (next !== data || replayed) pinned = undefined;
     if (replayed) { active = undefined; selection = []; }
+    if (frame !== owned) ganttTaskLabels = owned.ganttTasks ? new Map(owned.ganttTasks.map(task => [task.id, task.label])) : undefined;
     data = next; baseOptions = checked.value; options = o; hidden = Object.freeze([...h]); frame = owned; lastGeometry = geometry; revision++;
     inset = plotBounds(frame, options);
     seriesDescriptions = new Map(options.accessibility?.seriesDescriptions?.map(entry => [entry.id, entry.description]));
@@ -705,6 +712,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if(valid&&standalone){
       if (Array.isArray(source.series)) for (const s of source.series as Record<string, unknown>[]) if (Array.isArray(s.data)) for (const p of s.data as Record<string, unknown>[]) if (p.y !== null && p.value !== null) valid.add(pointKeyParts(String(s.id), String(p.id)));
       if (Array.isArray(source.data)) for (const p of source.data as Record<string, unknown>[]) if (p.value !== null) standalone.add(String(p.id));
+      for (const task of owned.ganttTasks ?? []) if (!task.missing) valid.add(pointKeyParts('tasks', task.id));
       const visit = (value: unknown): void => { if (!value || typeof value !== 'object') return; const node = value as Record<string, unknown>; if (node.value !== null) standalone.add(String(node.id)); if (Array.isArray(node.children)) node.children.forEach(visit); }; if (source.root) visit(source.root);
     }
     frame.observations.forEach((o, i) => {
@@ -775,7 +783,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   }
   gestures = viewportInput(drawing, () => ({ frame, options }), applyViewport, () => { motion.cancel(); if (!pinned) {detail.hidden = true;releaseContent(detail);} });
   function locate(e: PointerEvent, snapToSeries = false): PlanObservation | undefined {
-    const region = frame.family === 'venn' || frame.family === 'pictorial';
+    const region = frame.family === 'venn' || frame.family === 'pictorial' || frame.family === 'gantt';
     const target = e.target as Element;
     const observation = region ? null : target?.getAttribute?.('data-observation');
     if (observation != null) return frame.observations[Number(observation)];
@@ -911,10 +919,10 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (event.key === 'Enter' || event.key === ' ') { const o = point(); if (o) activate(o, 'keyboard'); return; }
     const previous = point(), global = !previous || ['pie', 'donut', 'variablepie', 'sunburst', 'radialbar', 'polar', 'gauge', 'treemap', 'heatmap'].includes(frame.family), series = global ? observations : navigationSeries.get(previous.id.seriesId) ?? [];
     if ((event.key === 'Home' || event.key === 'End') && event.ctrlKey) active = (event.key === 'Home' ? observations[0] : observations[observations.length - 1])?.id;
-    else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+    else if (frame.family !== 'gantt' && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
       const groups = navigationGroups, rank = previous ? groups.indexOf(previous.id.seriesId) : -1, next = groups[Math.max(0, Math.min(groups.length - 1, rank + (event.key === 'ArrowUp' ? -1 : 1)))];
       active = (previous?.group ? observationGroups.get(previous.group.key)?.find(o => o.id.seriesId === next) : next ? navigationUngrouped.get(next) : undefined)?.id ?? (next ? navigationSeries.get(next)?.[0]?.id : undefined);
-    } else { const position = active ? observationIndices.get(pointKey(active)) : undefined; const rank = position === undefined ? -1 : global ? position : seriesRanks[position]!; const i = event.key === 'Home' ? 0 : event.key === 'End' ? series.length - 1 : Math.max(0, Math.min(series.length - 1, rank + (event.key === 'ArrowLeft' ? -1 : 1))); active = series[i]?.id; }
+    } else { const position = active ? observationIndices.get(pointKey(active)) : undefined; const rank = position === undefined ? -1 : global ? position : seriesRanks[position]!; const i = event.key === 'Home' ? 0 : event.key === 'End' ? series.length - 1 : Math.max(0, Math.min(series.length - 1, rank + (event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1))); active = series[i]?.id; }
     const selected = point();
     if (selected && drawing.scrollWidth > drawing.clientWidth) {
       const svg = plotElement();

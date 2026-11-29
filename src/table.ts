@@ -18,6 +18,24 @@ export function describeChartData(data: ChartData, hidden: readonly string[] = [
     let model = models.get(hiddenKey);
     if (!model) {
     const rows: SourceRow[] = [], hiddenIds = new Set(ids);
+    if (source.type === 'gantt') {
+      if (!Array.isArray(source.tasks)) return invalid('INVALID_DATA', 'data.tasks');
+      const tasks = source.tasks as Record<string, unknown>[];
+      const children = new Map<string, string[]>();
+      for (const task of tasks) if (typeof task.parentId === 'string' && typeof task.id === 'string') {
+        const group = children.get(task.parentId);
+        if (group) group.push(task.id); else children.set(task.parentId, [task.id]);
+      }
+      const hiddenTasks = new Set<string>();
+      const pending = tasks.flatMap(task => task.collapsed === true ? children.get(String(task.id)) ?? [] : []);
+      for (const task of pending) {
+        if (hiddenTasks.has(task)) continue;
+        hiddenTasks.add(task);
+        for (const child of children.get(task) ?? []) pending.push(child);
+      }
+      const seriesVisible = !hiddenIds.has('tasks');
+      for (const task of tasks) rows.push({series: '', value: task, visible: seriesVisible && !hiddenTasks.has(String(task.id))});
+    }
     if (Array.isArray(source.series)) for (const series of source.series as Record<string, unknown>[]) {
       if (!Array.isArray(series.data) || !series.data.length) continue;
       const name = String(series.name ?? series.id), visible = !hiddenIds.has(String(series.id));
@@ -56,7 +74,14 @@ export function describeChartData(data: ChartData, hidden: readonly string[] = [
       if (axis?.type === 'category' && Array.isArray(axis.values)) {
         const names = new Map(axis.values.map((value: unknown) => { const item = typeof value === 'object' && value !== null ? value as Record<string, unknown> : { id: value, label: value }; return [String(item.id), String(item.label ?? item.id)] as const; }));
         axisLabels.push({ name: labels.category + key.toUpperCase(), value: row => names.get(String(row[key])) ?? labels.missing });
-      } else if (axis?.type === 'time') axisLabels.push({ name: labels.date + key.toUpperCase() + ' (UTC)', value: row => { const value = row[key]; return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 8.64e15 ? new Date(value).toISOString() : labels.missing; } });
+      } else if (axis?.type === 'time') {
+        const utc = (field: string, name: string) => ({name: name + ' (UTC)', value: (row: Record<string, unknown>) => {
+          const value = row[field];
+          return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 8.64e15 ? new Date(value).toISOString() : labels.missing;
+        }});
+        if (source.type === 'gantt' && key === 'x') axisLabels.push(utc('start', labels.intervalStart), utc('end', labels.intervalEnd));
+        else axisLabels.push(utc(key, labels.date + key.toUpperCase()));
+      }
     }
     const displayed = requested ? rows.slice(offset, offset + requested.limit) : rows;
     return { status: 'ok', value: Object.freeze({ columns: Object.freeze([labels.series, ...axisLabels.map(axis => axis.name), ...keys, labels.visible]), rows: Object.freeze(displayed.map(r => Object.freeze([r.series, ...axisLabels.map(axis => axis.value(r.value)), ...keys.map(k => text(r.value[k])), r.visible ? labels.yes : labels.no]))), ...(requested ? {totalRows: rows.length} : {}) }) };

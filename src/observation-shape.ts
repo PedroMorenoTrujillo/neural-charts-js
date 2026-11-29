@@ -52,13 +52,13 @@ export function observationCircles(circles: readonly PlanCircle[] | undefined) {
   return byId;
 }
 
-/** X-range outline commands contain the interval rectangle. Bars contain its progress fill. */
+/** X-range and Gantt outline commands contain the interval rectangle. Bars fill its progress. */
 export function intervalLabelBounds(frame: PlanFrame): Map<string, Map<string, PlanBar>> {
   const bySeries = new Map<string, Map<string, PlanBar>>();
   const outlines = new Map(frame.series.map(series => [series.id, series.commands ?? []]));
   const nextOutline = new Map<string, number>();
-  for (const { id, interval } of frame.observations) {
-    if (!interval || interval.duration <= 0) continue;
+  for (const { id, interval, gantt } of frame.observations) {
+    if (!interval || gantt?.milestone || (frame.family !== 'gantt' && interval.duration <= 0)) continue;
     const commands = outlines.get(id.seriesId);
     const offset = nextOutline.get(id.seriesId) ?? 0;
     nextOutline.set(id.seriesId, offset + 5);
@@ -159,6 +159,19 @@ export function observationDetails(frame: PlanFrame) {
   if (frame.family === 'vector' || frame.family === 'windbarb') return directionalDetails(frame);
   if (frame.family === 'lollipop' || frame.family === 'dumbbell' || frame.family === 'item') return stemDetails(frame);
   if (frame.family === 'errorbar') return errorbarDetails(frame);
+  if (frame.family === 'gantt') {
+    const commands = frame.series[0]?.nodeCommands;
+    const milestones = new Map<string, ObservationDetail>();
+    if (commands) {
+      let offset = 0;
+      for (const {id, gantt} of frame.observations) if (gantt?.milestone) {
+        const filled = commands.slice(offset, offset + 5);
+        milestones.set(id.pointId, {type: 'stroke', commands: [], filled});
+        offset += 5;
+      }
+    }
+    return (point: PlanObservation) => milestones.get(point.id.pointId);
+  }
   const strokeSize = frame.family === 'ohlc' ? 6 : frame.family === 'hlc' ? 4 : 0;
   const rangeFamily = frame.family === 'arearange' || frame.family === 'areasplinerange' ||
     frame.family === 'fan' || frame.mixedRanges !== undefined;

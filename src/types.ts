@@ -22,6 +22,7 @@ type Data<S> = S extends Source ? { readonly [K in keyof S as K extends RootLayo
 } & { readonly family?: never; readonly title?: never; readonly description?: never } : never;
 /** Numeric data and stable identities. Presentation belongs to options. */
 export type ChartData = Data<Source>;
+export type ChartGanttData = Extract<ChartData, {type: 'gantt'}>;
 export type ChartPointId = Readonly<{ seriesId: string; pointId: string }>;
 export interface ChartNumberFormat {
   readonly style?: 'decimal' | 'percent' | 'currency' | 'unit'; readonly currency?: string;

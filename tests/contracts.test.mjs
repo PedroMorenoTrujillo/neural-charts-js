@@ -81,7 +81,7 @@ test('display rounding removes floating noise without changing original observat
 });
 
 test('Native and financial recipes plan through the public Core contract without mutation', () => {
-  assert.equal(nativeCatalog.length, 319); assert.equal(catalog.length, 604); assert.equal(chartTypes.length, 117);
+  assert.equal(nativeCatalog.length, 319); assert.equal(catalog.length, 604); assert.equal(chartTypes.length, 118);
   assert.equal(new Set(catalog.map(item => item.family + '/' + item.id)).size, 604);
   for (const item of catalog) {
     const before = JSON.stringify(item);

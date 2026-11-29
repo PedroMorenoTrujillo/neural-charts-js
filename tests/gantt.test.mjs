@@ -1,0 +1,71 @@
+
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {chartCapabilities, chartTypes, describeChartData, exportChartCsv, planWebChart, renderChartSvg} from '../dist/index.js';
+
+const day = 86_400_000;
+const data = {
+  type: 'gantt',
+  axes: {x: {type: 'time', domain: [0, 8 * day]}},
+  tasks: [
+    {id: 'phase', label: 'Delivery & launch', start: 0, end: 6 * day, completed: 0.5},
+    {id: 'design', label: 'Design', parentId: 'phase', start: day, end: 3 * day, completed: 0},
+    {id: 'ready', label: 'Ready', parentId: 'phase', start: 4 * day, milestone: true, dependencies: ['design']},
+    {id: 'review', label: 'Review at an instant', start: 5 * day, end: 5 * day, dependencies: ['ready']},
+    {id: 'release', label: 'Release', start: 6 * day, end: 7 * day, dependencies: ['review']},
+  ],
+};
+const size = {width: 680, height: 380};
+const options = {title: 'Release plan', width: 760, height: 380, viewport: {axes: 'x'}};
+
+test('plans Gantt via the public Web dispatcher and exposes the x-only capability', () => {
+  assert(chartTypes.includes('gantt'));
+  assert.deepEqual(chartCapabilities.gantt, {axes: 'cartesian', viewport: 'x', measured: true});
+  const result = planWebChart(data, options, size);
+  assert.equal(result.status, 'ok');
+  assert.equal(result.value.family, 'gantt');
+  assert.deepEqual(result.value.ganttTasks.map(task => [task.id, task.depth]), [
+    ['phase', 0], ['design', 1], ['ready', 1], ['review', 0], ['release', 0],
+  ]);
+  assert.deepEqual(result.value.ganttDependencies.map(({fromId, toId}) => [fromId, toId]), [
+    ['design', 'ready'], ['ready', 'review'], ['review', 'release'],
+  ]);
+  assert.equal(result.value.observations[2].gantt.milestone, true);
+  assert.equal(result.value.observations[1].interval.completed, 0);
+  assert.equal(planWebChart(data, {...options, viewport: {axes: 'xy'}}, size).status, 'invalid');
+});
+
+test('hides graphical descendants on collapse while preserving their original table and CSV values', () => {
+  const collapsed = {...data, tasks: data.tasks.map(task => task.id === 'phase' ? {...task, collapsed: true} : task)};
+  const result = planWebChart(collapsed, options, size);
+  assert.equal(result.status, 'ok');
+  assert.deepEqual(result.value.observations.map(point => point.id.pointId), ['phase', 'review', 'release']);
+  assert.deepEqual(result.value.ganttDependencies.map(({fromId, toId}) => [fromId, toId]), [['review', 'release']]);
+  const table = describeChartData(collapsed, [], 'es');
+  assert.equal(table.status, 'ok');
+  assert(table.value.columns.includes('Inicio (UTC)'));
+  assert(table.value.columns.includes('Fin (UTC)'));
+  assert.deepEqual(table.value.rows.map(row => row.at(-1)), ['Sí', 'No', 'No', 'Sí', 'Sí']);
+  assert.equal(table.value.rows[1][table.value.columns.indexOf('Inicio (UTC)')], '1970-01-02T00:00:00.000Z');
+  assert.equal(table.value.rows[2][table.value.columns.indexOf('dependencies')], '["design"]');
+  const csv = exportChartCsv(collapsed);
+  assert.equal(csv.status, 'ok');
+  assert.match(csv.value, /"Design"/);
+  assert.match(csv.value, /"1970-01-02T00:00:00.000Z"/);
+  assert.deepEqual(describeChartData(collapsed, ['tasks']).value.rows.map(row => row.at(-1)), Array(5).fill('No'));
+});
+
+test('exports Gantt backgrounds, milestones, links and an exact selected task outline', () => {
+  const svg = renderChartSvg(data, {
+    ...options,
+    selectedPoints: [{seriesId: 'tasks', pointId: 'release'}],
+    appearance: {dataLabels: true},
+  }, {instanceId: 'gantt-export'});
+  assert.equal(svg.status, 'ok');
+  assert.match(svg.value, /data-gantt-dependencies="3" aria-hidden="true" pointer-events="none"/);
+  assert.match(svg.value, /data-gantt-background=""/);
+  assert.match(svg.value, /data-gantt-milestones=""/);
+  assert(svg.value.indexOf('data-gantt-dependencies') < svg.value.indexOf('data-gantt-background'));
+  assert.match(svg.value, /Delivery &amp; launch/);
+  assert.match(svg.value, /<rect data-observation="4" [^>]*fill="none" stroke="#[\da-f]+" stroke-width="2\.5"/i);
+});

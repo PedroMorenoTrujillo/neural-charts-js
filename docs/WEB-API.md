@@ -24,6 +24,12 @@ The granular entries remove unrelated engines. Cartesian still shares its ordere
 
 Default resource limits remain 10,000 points and 64 categories. Explicit `capacity` permits up to 50,000 points and 10,000 categories through Web where the selected Core family supports them. Larger limits are not silently enabled. Line and Column capacity scenarios are tested independently; a family with a narrower contract still returns a diagnostic.
 
+### Gantt schedules
+
+Use the main entrypoint and type the data as `ChartGanttData`. Set `axes.x.type` to `'time'` for UTC timestamps or `'linear'` for numeric intervals. Each task has a stable `id`, a `label` and a `start`. A regular task has an `end` and may have `completed` between zero and one. A milestone sets `milestone: true` and has a start date only.
+
+Link predecessor tasks by ID in `dependencies`. Use `parentId` for hierarchy and set `collapsed: true` on a parent to hide its descendants. Pass a new data object to `update` when the group changes. The time scale and original table and CSV rows are preserved when a group is collapsed. The chart displays predecessor names in detail and exposes the visible links and task summaries on `getFrame()`. Use `viewport: {axes: 'x'}` to enable time navigation. Up and Down move through the plotted tasks.
+
 ## Owner lifecycle and events
 
 `mount.instanceId` must be stable, unique in the document and match `[A-Za-z][\w-]{0,95}`. A controller offers `update`, `updateOptions`, `getFrame`, `getSelection`, `getHiddenSeriesIds`, `exportSvg`, `exportCsv`, `exportPng`, and `destroy`. `getFrame` exposes a readonly owned snapshot. Destroy disconnects its observer, listeners, gesture preview, wheel timer, animation, synchronization channel and pending exports.
