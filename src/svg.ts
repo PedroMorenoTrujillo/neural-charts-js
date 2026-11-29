@@ -1,9 +1,9 @@
 import type { PlanCommand, PlanFrame, PlanBar } from '@neural-charts/core';
 import type { ChartTextStyle } from './types.js';
-import type { ChartData, ChartOptions, ChartPointId } from './types.js';
+import type { ChartData, ChartGanttColumn, ChartOptions, ChartPointId } from './types.js';
 import { samePoint, pointKey } from './identity.js';
 import { isCartesianFamily } from './capabilities.js';
-import { formatTimeDuration, numberFormatter, tickFormatter, valueFormatter } from './format.js';
+import { dateFormatter, formatTimeDuration, numberFormatter, tickFormatter, valueFormatter } from './format.js';
 import { themeTokens } from './theme.js';
 import { componentDash } from './component-lines.js';
 import { axisLabelLines, axisLabelIndices } from './axis-labels.js';
@@ -48,9 +48,12 @@ export function pathData(commands: readonly PlanCommand[]): string {
   if (commands.length >= 256 && Object.isFrozen(commands) && commands.every(c => Object.isFrozen(c))) immutablePaths.set(commands, value);
   return value;
 }
+const ganttColumnWidth = (column: ChartGanttColumn) => column.width ?? (column.field === 'label' ? 112 : 84);
+
 export const plotInsets = (family: string, orientation?: 'horizontal' | 'vertical', options?: ChartOptions) => {
   if (!isCartesianFamily(family)) return {left:0,right:0,top:0,bottom:family==='tilemap'?(options?.colorAxis?.type==='classes'?84:56):0};
-  const horizontal=family==='bar'||family==='vbp'||family==='bullet'&&orientation!=='vertical',valueFormat=options?.axes?.y?.numberFormat||(options?.layout?.stacking!=='percent'&&options?.formatting?.number),labels=horizontal?options?.axes?.y?.labels:options?.axes?.x?.labels,angle=Math.abs(labels?.rotation??0)*Math.PI/180;
+  const verticalGantt = family === 'gantt' && options?.gantt?.orientation === 'vertical';
+  const horizontal=family==='bar'||family==='vbp'||family==='bullet'&&orientation!=='vertical'||verticalGantt,valueFormat=options?.axes?.y?.numberFormat||(options?.layout?.stacking!=='percent'&&options?.formatting?.number),labels=horizontal?options?.axes?.y?.labels:options?.axes?.x?.labels,angle=Math.abs(labels?.rotation??0)*Math.PI/180;
   const rotated=angle?ceil(30+min(labels?.maxCharacters??11,options?.formatting?.date?18:11)*3.5*Math.sin(angle)+(labels?.maxLines??2)*13*Math.cos(angle)):0;
   const compact=valueFormat&&valueFormat.notation==='compact'&&valueFormat.minimumFractionDigits===0&&valueFormat.maximumFractionDigits===0&&valueFormat.currencyDisplay!=='name'&&valueFormat.unitDisplay!=='long'&&!options?.axes?.y?.title;
   const verticalTitle = horizontal ? options?.axes?.x?.titleStyle : options?.axes?.y?.titleStyle;
@@ -68,7 +71,9 @@ export const plotInsets = (family: string, orientation?: 'horizontal' | 'vertica
     !verticalLabels.rotation && verticalLabels.maxCharacters !== undefined
     ? min(128, max(64, verticalLabels.maxCharacters * 8 + 12 + (verticalAxis?.title ? 24 : 0))) : undefined;
   const rowLabels = family === 'heatmap' || family === 'timeline' || family === 'xrange' || family === 'gantt';
-  return {left:(horizontal?112:valueFormat?labelBudget??(compact?88:128):rowLabels?112:60)+titleWidth+extraWidth,right:family==='mixed'?(secondary?.numberFormat||options?.formatting?.number?128:64)+secondaryTitleWidth+secondaryLabelWidth:family==='pareto'?58:28,top:22,bottom:max(['heatmap','contour'].includes(family)?108:options?.formatting?.date?80:56,rotated)+extraHeight};
+  const columns = family === 'gantt' && !verticalGantt ? options?.gantt?.columns : undefined;
+  const tableWidth = columns?.length ? columns.reduce((sum, column) => sum + ganttColumnWidth(column), 0) + 10 : 0;
+  return {left:max(tableWidth,horizontal?112:valueFormat?labelBudget??(compact?88:128):rowLabels?112:60)+titleWidth+extraWidth,right:family==='mixed'?(secondary?.numberFormat||options?.formatting?.number?128:64)+secondaryTitleWidth+secondaryLabelWidth:family==='pareto'?58:28,top:tableWidth?36:22,bottom:max(['heatmap','contour'].includes(family)?108:options?.formatting?.date?80:56,rotated)+extraHeight};
 };
 export function hasSideLegend(options: ChartOptions, width: number): boolean {
   const position = options.legend?.position;
@@ -84,9 +89,10 @@ export function plotSize(data: ChartData, options: ChartOptions, width: number, 
   const family = data.type === 'column' && orientation === 'horizontal' ? 'bar' : data.type;
   const inset = plotInsets(family, orientation, options);
   const side = includeLegend && hasSideLegend(options, width) ? 160 : 0;
+  const ganttGrid = family === 'gantt' && options.gantt?.columns?.length;
   return {
     width: max(options.appearance?.minPlotWidth ?? 0, data.type === 'parallel' && Array.isArray(data.axes) ? parallelPlotWidth(data.axes.length, options) : 0,
-      64, min(10000, width - 40 - inset.left - inset.right - side)),
+      ganttGrid ? 184 : 64, min(10000, width - 40 - inset.left - inset.right - side)),
     height: max(64, (options.height ?? 360) - inset.top - inset.bottom),
   };
 }
@@ -142,8 +148,10 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
   const singletons = frame.series.some(s => s.commands && (!['line', 'area', 'spline', 'areaspline'].includes(family) || s.commands.length <= 1));
   const individualMarks = singletons || !!options.annotations?.length || frame.series.some(s => s.bars?.length || s.circles?.length || s.cells?.length || s.pictorialFills?.length || s.textGlyphs?.length || s.parts?.some(p => p.bars?.length));
   const indices = individualMarks ? new Map(frame.observations.map((o, i) => [pointKey(o.id), i])) : new Map<string, number>();
-  const horizontal = family === 'bar' || family === 'vbp';
-  const horizontalValueAxis = horizontal || family === 'bullet' && frame.bulletOrientation !== 'vertical';
+  const verticalGantt = frame.ganttRows?.orientation === 'vertical';
+  const ganttTable = gantt && !verticalGantt && options.gantt?.columns?.length ? options.gantt.columns : undefined;
+  const horizontal = family === 'bar' || family === 'vbp' || verticalGantt;
+  const horizontalValueAxis = horizontal && !verticalGantt || family === 'bullet' && frame.bulletOrientation !== 'vertical';
   // Numeric X coordinates are independent variables, not value-axis units.
   const xAxis = horizontal ? axes?.y : axes?.x, yAxis = horizontal ? axes?.x : axes?.y;
   const axisFormatter = (axis: typeof xAxis, inherit: boolean) =>
@@ -223,7 +231,7 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
   if (singletons) for (const o of frame.observations) { const group = bySeries.get(o.id.seriesId) ?? []; group.push(o); bySeries.set(o.id.seriesId, group); }
   const observation = (seriesId: string, pointId?: string) => { const index = pointId === undefined ? undefined : indices.get(pointKey({ seriesId, pointId })); return index === undefined ? '' : ` data-observation="${index}"`; };
   const chartTitle=custom?.title?contentText(custom,'title',titleContext(frame,options.locale,options.title??frame.title)):options.title??frame.title;
-  let svg = `${svgOpening(num(width), num(height), options.locale, id, 'svg')} style="display:block;width:${num(width)}px;max-width:${(appearance?.minPlotWidth || parallelPlotWidth(frame.parallel?.axes.length ?? 0, options)) ? 'none' : '100%'};height:auto;margin-inline:auto;font-family:${systemFontFamily};background:${background}"><title id="${id}-svg-title">${escapeXml(chartTitle)}</title><desc id="${id}-svg-desc">${escapeXml(options.accessibility?.description ?? options.description ?? frame.description)}</desc><defs><clipPath id="${id}-clip"><rect x="-1" y="-1" width="${num(frame.width + 2)}" height="${num(frame.height + 2)}"/></clipPath>${patternDefs}</defs><g transform="translate(${left},${top})">`;
+  let svg = `${svgOpening(num(width), num(height), options.locale, id, 'svg')} style="display:block;width:${num(width)}px;max-width:${(appearance?.minPlotWidth || ganttTable || parallelPlotWidth(frame.parallel?.axes.length ?? 0, options)) ? 'none' : '100%'};height:auto;margin-inline:auto;font-family:${systemFontFamily};background:${background}"><title id="${id}-svg-title">${escapeXml(chartTitle)}</title><desc id="${id}-svg-desc">${escapeXml(options.accessibility?.description ?? options.description ?? frame.description)}</desc><defs><clipPath id="${id}-clip"><rect x="-1" y="-1" width="${num(frame.width + 2)}" height="${num(frame.height + 2)}"/></clipPath>${patternDefs}</defs><g transform="translate(${left},${top})">`;
   if (frame.polarGrid) {
     const p = frame.polarGrid;
     if (axes?.grid !== false) {
@@ -268,7 +276,13 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
           : axisLabel(horizontal?'x':'y',t,i,-12,t.y+4,label,'end',labelPolicy(yAxis,2,limit),!(options.formatting?.number||yAxis?.numberFormat||yAxis?.labels||yAxis?.title));
       }
     }
-    if (xAxis?.visible !== false) {
+    if (verticalGantt && xAxis?.visible !== false) {
+      const slot = frame.width / (frame.labels.length || 1);
+      const policy = labelPolicy(xAxis, 2, max(2, floor((slot - 5) / 7)));
+      for (const [i, tick] of frame.labels.entries()) {
+        svg += axisLabel('y', tick, i, tick.x, frame.height + 20, tick.label, 'middle', policy);
+      }
+    } else if (xAxis?.visible !== false) {
       const visible = axisLabelIndices(frame.labels.length, xAxis?.labels?.layout && xAxis.labels.layout !== 'auto' ? 256 : floor(frame.width / 64) + 1);
       const p=labelPolicy(xAxis,2,options.formatting?.date?18:11);
       if (p.layout === 'all') p.limit = floor((width - 8) / 7.5);
@@ -296,10 +310,38 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
         }
       } else for (const entry of ticks) svg += renderTick(entry);
     }
-    if (yAxis?.visible !== false) {
+    if (ganttTable && yAxis?.visible !== false) {
+      const rows = frame.yLabels ?? [];
+      const grouped = frame.ganttRows?.groupBy === 'resource';
+      const index = grouped ? undefined : new Map(frame.ganttTasks?.map(task => [task.id, task]));
+      const dates = frame.unit === 'ms' || frame.labels.some(label => label.type === 'time') ? dateFormatter(options) : displayNumber;
+      const progress = numberFormatter(options, {style: 'percent', maximumFractionDigits: 1});
+      const firstX = -left + (yAxis?.title ? 28 : 4);
+      const step = frame.height / max(1, rows.length);
+      const lines = max(1, min(3, floor(step / 13) - 1));
+      let position = firstX;
+      svg += '<g data-gantt-columns="" aria-hidden="true">';
+      for (const column of ganttTable) {
+        const width = ganttColumnWidth(column), limit = max(4, floor((width - 12) / 7));
+        svg += axisText(position + 6, -9, column.heading, 'start', 1, limit, 0, ink, false, {fontWeight: 600});
+        rows.forEach(row => {
+          const task = index?.get(row.id);
+          const value = column.field === 'label' ? row.label
+            : column.field === 'resource' ? grouped ? row.label : task?.resourceId ?? '—'
+            : column.field === 'completed' ? task?.completed == null ? '—' : progress(task.completed)
+            : task?.[column.field] == null ? '—' : dates(task[column.field]!);
+          const indent = column.field === 'label' ? min((task?.depth ?? 0) * 10, width / 3) : 0;
+          svg += axisText(position + 6 + indent, row.y + 4, value, 'start', lines, max(3, limit - ceil(indent / 7)));
+        });
+        position += width;
+        svg += gridPath(`d="M${num(position)},-24 V${num(frame.height)}"`);
+      }
+      svg += '</g>';
+    } else if (yAxis?.visible !== false) {
       const labels = frame.yLabels ?? [];
       const step = max(1, ceil(labels.length / (yAxis?.labels?.layout && yAxis.labels.layout !== 'auto' ? 256 : max(1, floor(frame.height / (gantt ? 20 : 48))))));
-      const taskDepths = gantt ? new Map(frame.ganttTasks?.map(task => [task.id, task.depth])) : undefined;
+      const taskDepths = gantt && !verticalGantt && frame.ganttRows?.groupBy !== 'resource'
+        ? new Map(frame.ganttTasks?.map(task => [task.id, task.depth])) : undefined;
       const lines = max(1, min(3, floor(frame.height / max(1, labels.length) / 13) - 1));
       const limit = yAxis?.title ? max(6, floor(family === 'vbp' ? (left - 34) / 6.5 : (left - 40) / 7)) : 14;
       const p = labelPolicy(yAxis, lines, limit);
@@ -333,8 +375,24 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
   for (const [i, band] of (frame.bulletBands ?? []).entries()) if (band.status === 'visible' && band.rect) { const b = band.rect; svg += `<rect data-bullet-band="${escapeXml(band.id)}" ${rectBox(b)} fill="${escapeXml(appearance?.bandColors?.[i % appearance.bandColors.length] ?? band.color)}" fill-opacity=".35"><title>${escapeXml(band.label)}</title></rect>`; }
   if (options.layout?.background !== false) for (const glyph of frame.pictorialGlyphs ?? []) svg += `<path ${path(glyph.backgroundCommands)} fill="${grid}"/>`;
   if (frame.ganttDependencies?.length) {
-    const routes = frame.ganttDependencies.map(link => pathData(link.commands)).join(' ');
-    svg += `<path data-gantt-dependencies="${frame.ganttDependencies.length}" aria-hidden="true" pointer-events="none" d="${routes}" fill="none" stroke="${muted}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`;
+    const count = frame.ganttDependencies.length;
+    if (frame.ganttDependencies.some(link => link.style)) {
+      const byStyle = new Map<string, {paint: string; width: number; dash: string; paths: string[]}>();
+      for (const link of frame.ganttDependencies) {
+        const paint = escapeXml(link.style?.color ?? muted), width = link.style?.width ?? 1.5;
+        const dash = link.style?.dash === 'dashed' ? ' stroke-dasharray="6 4"' : link.style?.dash === 'dotted' ? ' stroke-dasharray="2 4"' : '';
+        const key = `${paint}:${width}:${dash}`;
+        const group = byStyle.get(key);
+        if (group) group.paths.push(pathData(link.commands));
+        else byStyle.set(key, {paint, width, dash, paths: [pathData(link.commands)]});
+      }
+      const paths = Array.from(byStyle.values(), ({paths, paint, width, dash}) =>
+        `<path d="${paths.join(' ')}" stroke="${paint}" stroke-width="${num(width)}"${dash}/>`).join('');
+      svg += `<g data-gantt-dependencies="${count}" aria-hidden="true" pointer-events="none" fill="none" stroke-linecap="round" stroke-linejoin="round">${paths}</g>`;
+    } else {
+      const routes = frame.ganttDependencies.map(link => pathData(link.commands)).join(' ');
+      svg += `<path data-gantt-dependencies="${count}" aria-hidden="true" pointer-events="none" d="${routes}" fill="none" stroke="${muted}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }
   }
   for (const s of frame.series) {
     const paint = escapeXml(color(s.id, s.color)), fillPaint = patternPaints.get(s.id) ?? paint, style = styles.get(s.id), dash = style?.dash === 'dashed' ? ' stroke-dasharray="6 4"' : style?.dash === 'dotted' ? ' stroke-dasharray="2 4"' : ''; svg += `<g data-series="${escapeXml(s.id)}"${dash}>`;

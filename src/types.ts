@@ -18,7 +18,10 @@ type Point<P> = P extends readonly (infer V)[] ? readonly Point<V>[] : P extends
 type Series<S> = S extends { readonly data: readonly (infer P)[] } ? Omit<S, 'color' | 'markers' | 'dash' | 'data'> & { readonly data: readonly Point<P>[]; readonly color?: never; readonly markers?: never; readonly dash?: never } : S;
 type Axis<A> = A extends object ? Omit<A, 'title' | 'grid' | 'labels'> & { readonly title?: never; readonly grid?: never; readonly labels?: never } : A;
 type Data<S> = S extends Source ? { readonly [K in keyof S as K extends RootLayoutKey | 'title' | 'description' | 'color' | 'unit' | 'pictorial' | 'colorAxis' | 'contour' | 'centerName' | 'centerColor' | (S['family'] extends 'bullet' ? 'bands' : never) ? never : K extends 'family' ? 'type' : K]:
-  K extends 'axes' ? { readonly [A in keyof S[K]]: Axis<S[K][A]> } : K extends 'series' ? S[K] extends readonly (infer R)[] ? readonly Series<R>[] : S[K] : Point<S[K]>
+  K extends 'axes' ? { readonly [A in keyof S[K]]: Axis<S[K][A]> }
+    : K extends 'series' ? S[K] extends readonly (infer R)[] ? readonly Series<R>[] : S[K]
+    : K extends 'tasks' ? S['family'] extends 'gantt' ? S[K] : Point<S[K]>
+    : Point<S[K]>
 } & { readonly family?: never; readonly title?: never; readonly description?: never } : never;
 /** Numeric data and stable identities. Presentation belongs to options. */
 export type ChartData = Data<Source>;
@@ -99,6 +102,7 @@ export enum ChartDownloadFormat {
   Csv = 'csv',
   Png = 'png',
   Svg = 'svg',
+  Pdf = 'pdf',
 }
 
 export enum ChartDownloadMenuPosition {
@@ -110,6 +114,7 @@ export enum ChartToolbarAction {
   Csv = 'download-csv',
   Png = 'download-png',
   Svg = 'download-svg',
+  Pdf = 'download-pdf',
   Zoom = 'zoom',
   /** @deprecated Use Zoom to place all three zoom controls together. */
   ZoomIn = 'zoom-in',
@@ -139,9 +144,23 @@ export interface ChartZoomOptions {
   readonly label?: string;
 }
 
-export interface ChartGanttOptions {
+export interface ChartGanttOptions extends Omit<NonNullable<PlanOptions['gantt']>, 'firstRow'> {
   /** Minimum height of a visible task row in pixels. Defaults to 24. */
   readonly rowHeight?: number;
+  readonly columns?: readonly ChartGanttColumn[];
+  /** Display an overview and time range controls. Requires viewport.axes = 'x'. */
+  readonly navigator?: ChartGanttNavigatorOptions;
+}
+
+export interface ChartGanttColumn {
+  readonly field: 'label' | 'start' | 'end' | 'completed' | 'resource';
+  readonly heading: string;
+  readonly width?: number;
+}
+
+export interface ChartGanttNavigatorOptions {
+  /** Named windows ending at the current right bound. The span uses milliseconds on time axes. */
+  readonly presets?: readonly Readonly<{label: string; span: number}>[];
 }
 
 export interface ChartOptions<T extends ChartType = ChartType> {
@@ -215,6 +234,7 @@ export interface ChartController {
   exportSvg(options?: import('./export-layout.js').SvgExportOptions): string;
   exportCsv(options?: import('./export.js').CsvExportOptions): ChartResult<string>;
   exportPng(options?: import('./export.js').PngExportOptions): Promise<Blob>;
+  exportPdf(options?: import('./export.js').PdfExportOptions): Promise<Blob>;
   destroy(): void;
 }
 export type { PlanFrame, PlanObservation };

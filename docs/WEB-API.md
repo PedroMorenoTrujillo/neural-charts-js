@@ -45,6 +45,16 @@ const options: ChartOptions<'gantt'> = {
 
 The row viewport draws only the current slice and links whose endpoints are visible. SVG and PNG capture the current view. The original-data table and CSV include all input tasks. The same options can be bound to the Angular component.
 
+Use `summary: 'children'` to derive a parent interval from the earliest scheduled descendant start and latest descendant end. Collapsing a phase keeps those bounds. To show assignments on shared rows, declare `data.resources` with stable `id` and `label` values, then set `resourceId` on tasks. Resource rows follow the order of `data.resources` and include empty resources. Set `gantt.groupBy: 'task'` to show every task on its own row.
+
+`gantt.columns` adds a grid beside the timeline. Choose `label`, `start`, `end`, `completed` or `resource` and set a `heading` and optional pixel `width` on each column. Columns require horizontal time. Use `gantt.orientation: 'vertical'` to place time on the vertical axis and the task or resource lanes across the chart. Dedicated lane scrolling keeps those columns virtualized.
+
+Set default link styling through `gantt.connectors`. A dependency can override those defaults with `{from: 'predecessor-id', routing: 'straight', color: '#5b4bc4', dash: 'dashed', endMarker: 'arrow'}`. String dependency IDs remain valid. Routes support `straight` and `orthogonal`, and endpoints support `none`, `arrow`, `circle` and `diamond`.
+
+Enable `gantt.navigator: {presets: [{label: '7 days', span: 604800000}]}` alongside `viewport: {axes: 'x'}` to show the schedule overview and choose the visible start and end. Presets use milliseconds on time axes and axis units on linear axes. A preset keeps the current end where possible. The All button restores the full range. Controlled charts receive navigator changes through the existing viewport callback.
+
+Add `ChartToolbarAction.Pdf` to `toolbar.actions` to download a single-page PDF from JS/TS or Angular. In JS/TS, `controller.exportPdf({composition: 'chart', pixelRatio: 2})` returns an `application/pdf` Blob. The PDF contains an image of the current view, including the title and legend when visible. Use CSV for the complete task list or SVG for vector output.
+
 ## Owner lifecycle and events
 
 `mount.instanceId` must be stable, unique in the document and match `[A-Za-z][\w-]{0,95}`. A controller offers `update`, `updateOptions`, `getFrame`, `getSelection`, `getHiddenSeriesIds`, `exportSvg`, `exportCsv`, `exportPng`, and `destroy`. `getFrame` exposes a readonly owned snapshot. Destroy disconnects its observer, listeners, gesture preview, wheel timer, animation, synchronization channel and pending exports.

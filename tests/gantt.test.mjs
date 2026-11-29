@@ -69,3 +69,45 @@ test('exports Gantt backgrounds, milestones, links and an exact selected task ou
   assert.match(svg.value, /Delivery &amp; launch/);
   assert.match(svg.value, /<rect data-observation="4" [^>]*fill="none" stroke="#[\da-f]+" stroke-width="2\.5"/i);
 });
+
+test('renders resource lanes, connector overrides and side columns through the Web contracts', () => {
+  const schedule = {...data, resources: [{id: 'studio', label: 'Studio'}, {id: 'crew', label: 'Crew'}],
+    tasks: [
+      {id: 'first', label: 'First', resourceId: 'studio', start: day, end: 3 * day},
+      {id: 'second', label: 'Second', resourceId: 'studio', start: 4 * day, end: 5 * day, completed: 0.25,
+        dependencies: [{from: 'first', color: '#17349b', dash: 'dashed', width: 3}]},
+    ]};
+  const frame = planWebChart(schedule, options, size);
+  assert.equal(frame.status, 'ok');
+  assert.deepEqual(frame.value.yLabels.map(row => row.label), ['Studio', 'Crew']);
+  assert.equal(frame.value.observations[0].y, frame.value.observations[1].y);
+  const svg = renderChartSvg(schedule, {...options, gantt: {groupBy: 'task', columns: [
+    {field: 'label', heading: 'Task'}, {field: 'completed', heading: 'Progress'},
+  ]}}, {instanceId: 'gantt-columns'});
+  assert.equal(svg.status, 'ok');
+  assert.match(svg.value, /data-gantt-columns=""/);
+  assert.match(svg.value, /<title>Progress<\/title>/);
+  assert.match(svg.value, /25%/);
+  assert.match(svg.value, /stroke="#17349b" stroke-width="3" stroke-dasharray="6 4"/);
+});
+
+test('displays the Gantt time axis vertically and keeps visible tasks selectable', () => {
+  const vertical = {...options, gantt: {orientation: 'vertical'}, axes: {x: {title: 'Time axis'}, y: {title: 'Task axis'}}};
+  const frame = planWebChart(data, vertical, size);
+  assert.equal(frame.status, 'ok');
+  assert.equal(frame.value.ganttRows.orientation, 'vertical');
+  assert.notEqual(frame.value.observations[0].x, frame.value.observations[1].x);
+  const svg = renderChartSvg(data, vertical, {instanceId: 'gantt-vertical'});
+  assert.equal(svg.status, 'ok');
+  assert.match(svg.value, /<text[^>]+transform="rotate\(-90,[^"]+"[^>]*>Time axis<\/text>/);
+  assert.match(svg.value, /<title>Delivery &amp; launch<\/title>/);
+});
+
+test('requires a time viewport and positive durations for the Gantt navigator', () => {
+  const navigator = {presets: [{label: 'One day', span: day}]};
+  assert.equal(planWebChart(data, {...options, viewport: {axes: 'x'}, gantt: {navigator}}, size).status, 'ok');
+  assert.equal(planWebChart(data, {gantt: {navigator}}, size).diagnostic.reason, 'GANTT_NAVIGATOR_REQUIRES_TIME_VIEWPORT');
+  assert.equal(planWebChart(data, {...options, viewport: {axes: 'x'}, gantt: {
+    navigator: {presets: [{label: 'Zero', span: 0}]},
+  }}, size).diagnostic.reason, 'INVALID_GANTT_PRESET');
+});

@@ -271,7 +271,32 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
   try {
     const o = snapshot(options), r = object(o, ['title', 'description', 'unit', 'theme', 'direction', 'width', 'height', 'layout', 'appearance', 'axes', 'legend', 'tooltip', 'viewport', 'hiddenSeriesIds', 'selectedPoints', 'references', 'colorAxis', 'locale', 'themeTokens', 'animation', 'capacity', 'scales', 'hierarchy', 'gantt', 'referenceBands', 'referenceBandStyles', 'referenceLabels', 'referenceStyles', 'annotations', 'responsive', 'accessibility', 'formatting', 'downloadMenu', 'downloadMenuPosition', 'toolbar']);
     if (Object.values(r).some(v => v === null)) throw Error('NULL_OPTION');
-    if (o.gantt !== undefined) checkOwnedRanges(object(o.gantt, ['rowHeight']), ['rowHeight'], 16, 96);
+    if (o.gantt !== undefined) {
+      checkOwnedRanges(object(o.gantt, ['rowHeight', 'groupBy', 'orientation', 'connectors', 'columns', 'navigator']), ['rowHeight'], 16, 96);
+      checkOption(o.gantt.groupBy, ['task', 'resource'], 'INVALID_GANTT_GROUPING');
+      checkOption(o.gantt.orientation, ['horizontal', 'vertical'], 'INVALID_GANTT_ORIENTATION');
+      if (o.gantt.navigator !== undefined) {
+        object(o.gantt.navigator, ['presets']);
+        if (o.viewport?.axes !== 'x') throw Error('GANTT_NAVIGATOR_REQUIRES_TIME_VIEWPORT');
+        if (o.gantt.navigator.presets !== undefined) {
+          for (const preset of boundedList(o.gantt.navigator.presets, 8, 'INVALID_GANTT_PRESETS')) {
+            const entry = object(preset, ['label', 'span']);
+            if (typeof entry.label !== 'string' || !entry.label.trim() || entry.label.length > 80 ||
+                typeof entry.span !== 'number' || !Number.isFinite(entry.span) || entry.span <= 0) throw Error('INVALID_GANTT_PRESET');
+          }
+        }
+      }
+      if (o.gantt.columns !== undefined) {
+        if (o.gantt.orientation === 'vertical') throw Error('GANTT_COLUMNS_REQUIRE_HORIZONTAL_TIME');
+        for (const column of boundedList(o.gantt.columns, 8, 'INVALID_GANTT_COLUMNS')) {
+          const entry = object(column, ['field', 'heading', 'width']);
+          if (typeof entry.heading !== 'string' || !entry.heading.trim() || entry.heading.length > 80 ||
+              typeof entry.field !== 'string') throw Error('INVALID_GANTT_COLUMN');
+          checkOption(entry.field, ['label', 'start', 'end', 'completed', 'resource'], 'INVALID_GANTT_COLUMN');
+          checkOwnedRanges(entry, ['width'], 56, 240);
+        }
+      }
+    }
     if (o.downloadMenu !== undefined) validateOrderedChoices(o.downloadMenu, downloadFormats, 'INVALID_DOWNLOAD_MENU');
     checkOption(o.downloadMenuPosition, toolbarPositions, 'INVALID_DOWNLOAD_MENU_POSITION');
     if (o.toolbar !== undefined) {
@@ -480,8 +505,9 @@ export function planWith(planner: ChartPlanner, data: ChartData, options: ChartO
       function check(value: object): void {
         if (simplePointArrays.has(value)) return;
         const axis = path.length === 3 && path[1] === 'axes' && !path[2]!.includes('.');
+        const ganttDependency = safe.type === 'gantt' && path.length === 5 && path[1] === 'tasks' && path[3] === 'dependencies';
         for (const key of Object.keys(value)) {
-          if (key === 'color' || key === 'datum' || key === 'markers' || key === 'dash' ||
+          if ((!ganttDependency && (key === 'color' || key === 'dash')) || key === 'datum' || key === 'markers' ||
               (key === 'grid' || key === 'labels' || key === 'title') && axis) {
             throw Error('PRESENTATION_IN_DATA:' + path.join('.') + '.' + key);
           }
@@ -532,7 +558,10 @@ if (layout) {
     }
     if (type === 'fan' && o.appearance?.centerName) plan.centerName = o.appearance.centerName;
     const calculation = { ...size, hiddenSeriesIds: hidden } as { -readonly [K in keyof PlanOptions]: PlanOptions[K] };
-    if (type === 'gantt') calculation.gantt = {rowHeight: o.gantt?.rowHeight ?? 24, firstRow: ganttFirstRow};
+    if (type === 'gantt') {
+      const {columns: _columns, navigator: _navigator, ...gantt} = o.gantt ?? {};
+      calculation.gantt = {rowHeight: 24, ...gantt, firstRow: ganttFirstRow};
+    }
     if (layout?.stacking && type !== 'windrose') calculation.stacking = layout.stacking;
     if (layout?.stackGroups) calculation.stackGroups = layout.stackGroups;
     if (layout && ['pie', 'donut', 'gauge'].includes(type)) {

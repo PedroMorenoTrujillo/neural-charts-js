@@ -19,8 +19,9 @@ import { componentDash, visibleComponentLines } from './component-lines.js';
 import { financialComponentLabel, messages } from './locale.js';
 import { coreVersion } from './core-version.js';
 import { detailPosition } from './tooltip.js';
-import { exportChartCsv, rasterizeChartSvg } from './export.js';
+import { exportChartCsv, rasterizeChartJpeg, rasterizeChartSvg, type PdfExportOptions, type PngExportOptions } from './export.js';
 import { viewportInput } from './gestures.js';
+import { createGanttNavigator } from './gantt-navigator.js';
 import { bindListeners } from './listeners.js';
 import { chartMotion } from './animation.js';
 import type { ChartSyncChannel } from './synchronization.js';
@@ -139,7 +140,15 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   scrollbar.dir = 'ltr';
   scrollbar.min = '0';
   scrollbar.hidden = true;
-  plotRegion.append(drawing, scrollbar);
+  const ganttColumns = element('input', 'width:100%;accent-color:var(--nc-focus,#2563eb)');
+  ganttColumns.type = 'range';
+  ganttColumns.min = '0';
+  ganttColumns.step = '1';
+  ganttColumns.dir = 'ltr';
+  ganttColumns.hidden = true;
+  ganttColumns.dataset.ganttColumnScroll = '';
+  plotRegion.append(drawing, scrollbar, ganttColumns);
+  let ganttNavigator: ReturnType<typeof createGanttNavigator> | undefined;
   let scroll: ReturnType<typeof horizontalViewportScroll>, scrollFrame = 0;
   let firstGanttRow = 0, ganttScrollFrame = 0;
   let downloadToolbar: HTMLDivElement | undefined;
@@ -531,10 +540,12 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const tokens = themeTokens(options); root.style.background = tokens.background; detail.style.background = options.tooltip?.background ?? tokens.background; root.style.color = tokens.foreground; detail.style.color = options.tooltip?.foreground ?? tokens.foreground; root.style.setProperty('--nc-focus', tokens.focus); root.dir = options.direction ?? 'ltr';
     root.lang = options.locale ?? 'en';
     root.style.width = options.width === undefined ? '100%' : options.width + 'px'; root.style.maxWidth = '100%';
-    const scrollable = !!(options.appearance?.minPlotWidth || parallelPlotWidth(frame.parallel?.axes.length ?? 0, options));
+    const scrollable = !!(options.appearance?.minPlotWidth || options.gantt?.columns?.length ||
+      parallelPlotWidth(frame.parallel?.axes.length ?? 0, options));
     drawing.style.overflowX = scrollable ? 'auto' : '';
     const rows = frame.ganttRows;
-    const extraRows = rows ? rows.total - rows.count : 0;
+    const extra = rows ? rows.total - rows.count : 0;
+    const extraRows = rows?.orientation === 'vertical' ? 0 : extra;
     if (extraRows && drawing.parentElement !== rowScroll) {
       plotRegion.insertBefore(rowScroll, drawing);
       rowScroll.prepend(drawing);
@@ -557,6 +568,12 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       rowScroll.removeAttribute('role');
       rowScroll.removeAttribute('aria-label');
     }
+    ganttColumns.hidden = rows?.orientation !== 'vertical' || extra === 0;
+    if (!ganttColumns.hidden) {
+      ganttColumns.setAttribute('aria-label', options.locale === 'es' ? 'Columnas del cronograma' : 'Schedule columns');
+      ganttColumns.max = String(extra);
+      ganttColumns.value = String(rows!.first);
+    } else if (current === ganttColumns) root.focus({preventScroll: true});
     for (const [node, style] of [[title, headingStyle(options.appearance?.titleStyle)], [description, headingStyle(options.appearance?.descriptionStyle, true)]] as const) {
       node.style.textAlign = style.align ?? '';
       node.style.color = style.color ?? '';
@@ -651,7 +668,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     legend.style.gap=options.legend?.itemSpacing===undefined?'8px 16px':options.legend.itemSpacing+'px';
     paintToolbar(labels);
     scroll = frame.viewport && options.viewport?.pan !== false
-      ? horizontalViewportScroll(frame.viewport, frame.family === 'bar' || frame.family === 'vbp')
+      ? horizontalViewportScroll(frame.viewport, frame.family === 'bar' || frame.family === 'vbp' || frame.ganttRows?.orientation === 'vertical')
       : undefined;
     if (scrollbar === current && !scroll) root.focus({preventScroll:true});
     scrollbar.hidden = !scroll;
@@ -660,6 +677,18 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       scrollbar.max = String(scroll.max);
       scrollbar.value = String(scroll.position);
       scrollbar.style.setProperty('--nc-scroll-thumb', scroll.visible * 100 + '%');
+    }
+    if (options.gantt?.navigator && !ganttNavigator) {
+      ganttNavigator = createGanttNavigator(doc, value => {
+        const result = proposeViewport(value, true);
+        if (result.status === 'invalid') mount.onDiagnostic?.(result.diagnostic);
+      });
+      plotRegion.append(ganttNavigator.root);
+    }
+    if (ganttNavigator) {
+      const visible = ganttNavigator.paint(frame, options);
+      if (!visible && ganttNavigator.root.contains(current)) root.focus({preventScroll: true});
+      ganttNavigator.root.hidden = !visible;
     }
     showDetail();
     if (destroyed) return;
@@ -937,7 +966,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (options.accessibility?.keyboard === false) return;
     if (event.target === root && frame.viewport && options.viewport?.pan !== false && event.shiftKey
         && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
-      const bar = frame.family === 'bar' || frame.family === 'vbp';
+      const bar = frame.family === 'bar' || frame.family === 'vbp' || frame.ganttRows?.orientation === 'vertical';
       const horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
       const axis = horizontal === bar ? 'y' : 'x';
       if (frame.viewport.axes !== 'xy' && frame.viewport.axes !== axis) return;
@@ -1012,8 +1041,14 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       if (!destroyed && scroll === state) scrollbar.value = String(state.position);
     });
   }
+  function scrollGanttColumns(): void {
+    if (ganttColumns.hidden || destroyed) return;
+    firstGanttRow = ganttColumns.valueAsNumber;
+    commitInteraction();
+  }
   const passive = {passive: true};
   const removeListeners = bindListeners([
+    [ganttColumns, 'input', scrollGanttColumns],
     [drawing, 'pointermove', move],
     [drawing, 'pointerleave', leave],
     [detail, 'pointerleave', leave],
@@ -1158,16 +1193,28 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       anchor[above ? 'before' : 'after'](toolbar);
     }
   }
-  function exportPng(settings: import('./export.js').PngExportOptions = {}): Promise<Blob> {
+  function exportRaster(settings: PngExportOptions, encode: (svg: string, options: PngExportOptions) => Promise<Blob>): Promise<Blob> {
     let svg: string;
     try { svg = serialize(settings); } catch (error) { return Promise.reject(error); }
     const controller = new win.AbortController(), abort = () => controller.abort();
     exports.add(controller);
     settings.signal?.addEventListener('abort', abort, {once:true});
     if (settings.signal?.aborted) controller.abort();
-    return rasterizeChartSvg(svg, doc, {...settings, signal:controller.signal}).finally(() => {
+    return encode(svg, {...settings, signal:controller.signal}).finally(() => {
       exports.delete(controller);
       settings.signal?.removeEventListener('abort', abort);
+    });
+  }
+  function exportPng(settings: PngExportOptions = {}): Promise<Blob> {
+    return exportRaster(settings, (svg, options) => rasterizeChartSvg(svg, doc, options));
+  }
+  function exportPdf(settings: PdfExportOptions = {}): Promise<Blob> {
+    const pixelRatio = settings.pixelRatio ?? 2;
+    return exportRaster({...settings, pixelRatio}, async (svg, options) => {
+      const {chartImagePdf} = await import('./pdf.js');
+      const {image, width, height} = await rasterizeChartJpeg(svg, doc, options);
+      if (options.signal?.aborted) throw Error('EXPORT_ABORTED');
+      return chartImagePdf(image, width, height, pixelRatio);
     });
   }
   async function download(format: ChartDownloadFormat): Promise<void> {
@@ -1177,6 +1224,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       const {saveChartFile} = await import('./download.js');
       if (destroyed) return;
       const file = format === ChartDownloadFormat.Png ? await exportPng({pixelRatio:2}) :
+        format === ChartDownloadFormat.Pdf ? await exportPdf() :
         format === ChartDownloadFormat.Svg ? new win.Blob([serialize({})], {type:'image/svg+xml'}) :
           csvFile();
       if (!destroyed) saveChartFile(doc, file, id + '.' + format);
@@ -1201,6 +1249,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     exportSvg(settings={}){return serialize(settings);},
     exportCsv: settings => destroyed ? invalid('DESTROYED') : exportChartCsv(data, settings),
     exportPng,
+    exportPdf,
     destroy() { if (destroyed) return; destroyed = true;domContent?.destroy();domContent=undefined;content=undefined;contentReference=undefined;contentErrors.clear();tablePage = undefined; focusLayer = undefined; focusFrame = undefined; focusDetail = undefined; intervalFocus = undefined; focusBySeries.clear(); renderedPaths.clear(); gestures?.destroy(); motion.destroy(); channel?.leave(); exports.forEach(controller => controller.abort()); exports.clear(); observer.disconnect(); if (raf) win.cancelAnimationFrame(raf); if (scrollFrame) win.cancelAnimationFrame(scrollFrame); if (ganttScrollFrame) win.cancelAnimationFrame(ganttScrollFrame); removeListeners(); win.removeEventListener('scroll', scrollDetail); win.removeEventListener('resize', scrollDetail); clearInteractionIndices(); regionHit = undefined; seriesRanks = new Uint32Array(0); navigationGroups = [];root.remove();for(const element of [drawing,rowScroll,legend,detail,table,plotRegion,chartArea,root])element.replaceChildren();mount=Object.freeze({instanceId:id}); },
   } };
 }
