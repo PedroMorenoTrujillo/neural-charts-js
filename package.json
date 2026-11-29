@@ -37,7 +37,7 @@
     "node": ">=22.22.3"
   },
   "dependencies": {
-    "@neural-charts/core": "file:vendor/neural-charts-core-0.1.7-2393e3a72062.tgz"
+    "@neural-charts/core": "file:vendor/neural-charts-core-0.1.7-2c4470ae4ad7.tgz"
   },
   "homepage": "https://charts.neuralui.org/",
   "repository": {

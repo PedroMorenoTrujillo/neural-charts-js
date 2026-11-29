@@ -1,8 +1,8 @@
 {
   "version": "0.1.7",
-  "archive": "vendor/neural-charts-core-0.1.7-2393e3a72062.tgz",
-  "sha256": "2393e3a720625355a92a8e16c4af5bcb52a1249c4615298bf37218b4265790d6",
-  "ownerHead": "d0da2d18649d14312c8ff1c0a1f313f2352de1ac",
+  "archive": "vendor/neural-charts-core-0.1.7-2c4470ae4ad7.tgz",
+  "sha256": "2c4470ae4ad7c4e9b275ccd652272f6e3c55928746fad38779e42c40153c3f98",
+  "ownerHead": "bba94ce9d9d8a47e9b1f29257ef984bdf4b644cc",
   "published": false,
-  "validated": "Gantt window calculation and Web scale verification."
+  "validated": "Gantt package checks, output parity and scale benchmarks."
 }
