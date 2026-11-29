@@ -30,6 +30,21 @@ Use the main entrypoint and type the data as `ChartGanttData`. Set `axes.x.type`
 
 Link predecessor tasks by ID in `dependencies`. Use `parentId` for hierarchy and set `collapsed: true` on a parent to hide its descendants. Pass a new data object to `update` when the group changes. The time scale and original table and CSV rows are preserved when a group is collapsed. The chart displays predecessor names in detail and exposes the visible links and task summaries on `getFrame()`. Use `viewport: {axes: 'x'}` to enable time navigation. Up and Down move through the plotted tasks.
 
+Long schedules scroll vertically and keep the time axis in view. Configure the minimum row height through `ChartGanttOptions.rowHeight` (16–96 px, default 24). Gantt accepts 10,000 tasks by default and up to 100,000 through `capacity.points`. For example:
+
+```ts
+import type { ChartOptions } from '@neural-charts/web';
+
+const options: ChartOptions<'gantt'> = {
+  height: 440,
+  gantt: {rowHeight: 28},
+  capacity: {points: 100_000},
+  viewport: {axes: 'x'},
+};
+```
+
+The row viewport draws only the current slice and links whose endpoints are visible. SVG and PNG capture the current view. The original-data table and CSV include all input tasks. The same options can be bound to the Angular component.
+
 ## Owner lifecycle and events
 
 `mount.instanceId` must be stable, unique in the document and match `[A-Za-z][\w-]{0,95}`. A controller offers `update`, `updateOptions`, `getFrame`, `getSelection`, `getHiddenSeriesIds`, `exportSvg`, `exportCsv`, `exportPng`, and `destroy`. `getFrame` exposes a readonly owned snapshot. Destroy disconnects its observer, listeners, gesture preview, wheel timer, animation, synchronization channel and pending exports.

@@ -139,12 +139,18 @@ export interface ChartZoomOptions {
   readonly label?: string;
 }
 
+export interface ChartGanttOptions {
+  /** Minimum height of a visible task row in pixels. Defaults to 24. */
+  readonly rowHeight?: number;
+}
+
 export interface ChartOptions<T extends ChartType = ChartType> {
   readonly title?: string; readonly description?: string;
   readonly animation?: Readonly<{ enabled?: boolean; duration?: number; revision?: number }>;
   readonly capacity?: PlanOptions['capacity'];
   readonly scales?: PlanOptions['scales'];
   readonly hierarchy?: PlanOptions['hierarchy'];
+  readonly gantt?: ChartGanttOptions;
   readonly referenceBands?: PlanOptions['referenceBands'];
   readonly referenceBandStyles?: readonly ChartReferenceBandStyle[];
   readonly referenceLabels?: readonly Readonly<{ id: string; text: string }>[];

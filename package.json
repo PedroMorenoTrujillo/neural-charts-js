@@ -37,7 +37,7 @@
     "node": ">=22.22.3"
   },
   "dependencies": {
-    "@neural-charts/core": "0.1.6"
+    "@neural-charts/core": "file:vendor/neural-charts-core-0.1.7-2393e3a72062.tgz"
   },
   "homepage": "https://charts.neuralui.org/",
   "repository": {
@@ -52,6 +52,7 @@
     "prebuild": "node tooling/write-core-version.mjs",
     "build": "tsc -p tsconfig.json",
     "benchmark": "npm run build && node tooling/benchmark.mjs",
+    "verify:gantt:scale": "npm run build && node tooling/verify-gantt-scale.mjs",
     "test": "npm run build && node --test tests/*.test.mjs",
     "test:coverage:browser": "npm run build && c8 --all --src=dist --include=\"dist/**\" --reporter=text-summary --reporter=json-summary --reporter=json node tooling/test-coverage.mjs",
     "verify": "npm test && node tooling/verify.mjs",

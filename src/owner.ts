@@ -128,6 +128,11 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   const drawing = element('div', 'min-width:0');
   const legend = element('div', 'display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:8px;align-content:start;min-width:0');
   const plotRegion = element('div', 'min-width:0');
+  const rowScroll = element('div', 'min-width:0');
+  rowScroll.dataset.ganttScroll = '';
+  const rowSpacer = element('div', 'pointer-events:none');
+  rowSpacer.setAttribute('aria-hidden', 'true');
+  rowScroll.append(rowSpacer);
   const scrollbar = element('input');
   scrollbar.type = 'range';
   scrollbar.dataset.viewportScroll = '';
@@ -136,6 +141,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   scrollbar.hidden = true;
   plotRegion.append(drawing, scrollbar);
   let scroll: ReturnType<typeof horizontalViewportScroll>, scrollFrame = 0;
+  let firstGanttRow = 0, ganttScrollFrame = 0;
   let downloadToolbar: HTMLDivElement | undefined;
   let zoomGroup: HTMLDivElement | undefined;
   const zoomLabel = element('label', 'display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 8px;min-width:0;flex:1 1 120px;max-width:180px');
@@ -527,6 +533,30 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     root.style.width = options.width === undefined ? '100%' : options.width + 'px'; root.style.maxWidth = '100%';
     const scrollable = !!(options.appearance?.minPlotWidth || parallelPlotWidth(frame.parallel?.axes.length ?? 0, options));
     drawing.style.overflowX = scrollable ? 'auto' : '';
+    const rows = frame.ganttRows;
+    const extraRows = rows ? rows.total - rows.count : 0;
+    if (extraRows && drawing.parentElement !== rowScroll) {
+      plotRegion.insertBefore(rowScroll, drawing);
+      rowScroll.prepend(drawing);
+    } else if (!extraRows && drawing.parentElement === rowScroll) {
+      plotRegion.insertBefore(drawing, rowScroll);
+      rowScroll.remove();
+    }
+    rowScroll.style.overflowY = extraRows ? 'auto' : '';
+    rowScroll.style.maxHeight = extraRows ? inset.height + 'px' : '';
+    rowSpacer.style.height = rows && extraRows ? extraRows * rows.rowHeight + 'px' : '0px';
+    drawing.style.position = extraRows ? 'sticky' : '';
+    drawing.style.top = extraRows ? '0px' : '';
+    drawing.style.background = extraRows ? tokens.background : '';
+    if (extraRows) {
+      rowScroll.tabIndex = 0;
+      rowScroll.setAttribute('role', 'region');
+      rowScroll.setAttribute('aria-label', options.locale === 'es' ? 'Filas del cronograma' : 'Schedule rows');
+    } else {
+      rowScroll.removeAttribute('tabindex');
+      rowScroll.removeAttribute('role');
+      rowScroll.removeAttribute('aria-label');
+    }
     for (const [node, style] of [[title, headingStyle(options.appearance?.titleStyle)], [description, headingStyle(options.appearance?.descriptionStyle, true)]] as const) {
       node.style.textAlign = style.align ?? '';
       node.style.color = style.color ?? '';
@@ -670,10 +700,11 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const pointError = pointStyleError(next, o);
     if (pointError) return invalid(pointError, 'options.appearance.points');
     const dimensions = size(o, next);
+    const requestedRow = next.type === 'gantt' ? firstGanttRow : 0;
     const prepareFrame = (hiddenIds: readonly string[]) =>
-      planWith(planner, next, o, dimensions, hiddenIds, { measureWords: requests => measureBrowserWords(doc, requests) });
+      planWith(planner, next, o, dimensions, hiddenIds, { measureWords: requests => measureBrowserWords(doc, requests) }, requestedRow);
     let h = o.hiddenSeriesIds ?? hidden; const describeGeometry = () => JSON.stringify([dimensions, o.layout, h, o.viewport, o.references, o.referenceBands, o.capacity,
-      o.scales, o.hierarchy, o.colorAxis, o.appearance?.centerName, o.appearance?.bandColors, (next.type === 'pareto' || graphGroupData(next)) && o.locale === 'es']);
+      o.scales, o.hierarchy, o.gantt, requestedRow, o.colorAxis, o.appearance?.centerName, o.appearance?.bandColors, (next.type === 'pareto' || graphGroupData(next)) && o.locale === 'es']);
     let geometry = describeGeometry();
     let result = next === data && geometry === lastGeometry ? { status: 'ok' as const, value: { ...frame, title: o.title ?? 'Chart', description: o.description ?? '', unit: o.unit ?? '' } } : prepareFrame(h);
     if (result.status === 'invalid' && o.hiddenSeriesIds === undefined && h.length) {
@@ -690,11 +721,13 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const immutable = Object.isFrozen(result.value) && Object.isFrozen(result.value.series) && Object.isFrozen(result.value.observations);
     let owned: PlanFrame; try { owned = changed && !immutable ? snapshot(result.value, true) : Object.freeze(result.value); } catch { return invalid('FRAME_RESOURCE_LIMIT', 'data'); }
     const dataChanged = data !== undefined && next !== data;
+    const previousRowHeight = frame?.ganttRows?.rowHeight;
+    const selectionWasControlled = options.selectedPoints !== undefined;
     if(contentChanged){domContent?.destroy();domContent=undefined;content=prepared;contentReference=requestedContent;lastDrawing='';}contentErrors.clear();
     const replayed = options.animation?.revision !== o.animation?.revision && o.animation?.revision !== undefined;
     if (next !== data || replayed) pinned = undefined;
     if (replayed) { active = undefined; selection = []; }
-    if (frame !== owned) ganttTaskLabels = owned.ganttTasks ? new Map(owned.ganttTasks.map(task => [task.id, task.label])) : undefined;
+    if (frame?.ganttTasks !== owned.ganttTasks) ganttTaskLabels = owned.ganttTasks ? new Map(owned.ganttTasks.map(task => [task.id, task.label])) : undefined;
     data = next; baseOptions = checked.value; options = o; hidden = Object.freeze([...h]); frame = owned; lastGeometry = geometry; revision++;
     inset = plotBounds(frame, options);
     seriesDescriptions = new Map(options.accessibility?.seriesDescriptions?.map(entry => [entry.id, entry.description]));
@@ -707,7 +740,8 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     seriesRanks = new Uint32Array(frame.observations.length);
     // Only an existing uncontrolled selection needs reconciliation against the
     // full source. Empty/applied selections must not index every offscreen datum.
-    const reconcileSelection=options.selectedPoints===undefined&&selection.length>0;
+    const reconcileSelection=options.selectedPoints===undefined&&selection.length>0&&
+      (owned.family!=='gantt'||dataChanged||selectionWasControlled);
     const source = data as unknown as Record<string, unknown>, valid = reconcileSelection?new Set<string>():undefined, standalone = reconcileSelection?new Set<string>():undefined;
     if(valid&&standalone){
       if (Array.isArray(source.series)) for (const s of source.series as Record<string, unknown>[]) if (Array.isArray(s.data)) for (const p of s.data as Record<string, unknown>[]) if (p.y !== null && p.value !== null) valid.add(pointKeyParts(String(s.id), String(p.id)));
@@ -741,11 +775,16 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       }
     });
     navigationGroups = [...navigationSeries.keys()];
-    selection = options.selectedPoints ?? Object.freeze(selection.filter(id => valid?.has(pointKey(id)) || standalone?.has(id.pointId)));
+    selection = options.selectedPoints ?? (reconcileSelection
+      ? Object.freeze(selection.filter(id => valid?.has(pointKey(id)) || standalone?.has(id.pointId))) : selection);
     }
     else if (options.selectedPoints) selection = options.selectedPoints;
     if (!point()) active = undefined;
     paint(changed);
+    firstGanttRow = owned.ganttRows?.first ?? 0;
+    if (owned.ganttRows && (requestedRow !== firstGanttRow || previousRowHeight !== owned.ganttRows.rowHeight)) {
+      rowScroll.scrollTop = firstGanttRow * owned.ganttRows.rowHeight;
+    }
     if(destroyed)return invalid('DESTROYED');
     if (dataChanged && options.accessibility?.announceDataChanges) {
       const labels = messages(options.locale);
@@ -947,6 +986,20 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const o = pinned ? observationForKey(pointKey(pinned)) : point();
     if (o) placeDetail(o);
   }
+  function scrollGantt(): void {
+    if (ganttScrollFrame || destroyed || !frame.ganttRows) return;
+    ganttScrollFrame = win.requestAnimationFrame(() => {
+      ganttScrollFrame = 0;
+      const rows = frame.ganttRows;
+      if (!rows || destroyed) return;
+      const maximum = rows.total - rows.count;
+      const atEnd = rowScroll.scrollTop > 0 && rowScroll.scrollHeight - rowScroll.clientHeight - rowScroll.scrollTop < 1;
+      const next = atEnd ? maximum : Math.min(maximum, Math.floor(rowScroll.scrollTop / rows.rowHeight));
+      if (next === rows.first) return;
+      firstGanttRow = next;
+      commitInteraction();
+    });
+  }
   function scrollViewport(): void {
     if (!scroll || scrollFrame || destroyed) return;
     scrollFrame = win.requestAnimationFrame(() => {
@@ -965,6 +1018,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     [drawing, 'pointerleave', leave],
     [detail, 'pointerleave', leave],
     [drawing, 'scroll', scrollDetail, passive],
+    [rowScroll, 'scroll', scrollGantt, passive],
     [scrollbar, 'input', scrollViewport],
     [zoomSlider, 'input', describeZoomLevel],
     ...scrollports.map(({node}) => [node, 'scroll', scrollDetail, passive] as const),
@@ -1147,6 +1201,6 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     exportSvg(settings={}){return serialize(settings);},
     exportCsv: settings => destroyed ? invalid('DESTROYED') : exportChartCsv(data, settings),
     exportPng,
-    destroy() { if (destroyed) return; destroyed = true;domContent?.destroy();domContent=undefined;content=undefined;contentReference=undefined;contentErrors.clear();tablePage = undefined; focusLayer = undefined; focusFrame = undefined; focusDetail = undefined; intervalFocus = undefined; focusBySeries.clear(); renderedPaths.clear(); gestures?.destroy(); motion.destroy(); channel?.leave(); exports.forEach(controller => controller.abort()); exports.clear(); observer.disconnect(); if (raf) win.cancelAnimationFrame(raf); if (scrollFrame) win.cancelAnimationFrame(scrollFrame); removeListeners(); win.removeEventListener('scroll', scrollDetail); win.removeEventListener('resize', scrollDetail); clearInteractionIndices(); regionHit = undefined; seriesRanks = new Uint32Array(0); navigationGroups = [];root.remove();for(const element of [drawing,legend,detail,table,plotRegion,chartArea,root])element.replaceChildren();mount=Object.freeze({instanceId:id}); },
+    destroy() { if (destroyed) return; destroyed = true;domContent?.destroy();domContent=undefined;content=undefined;contentReference=undefined;contentErrors.clear();tablePage = undefined; focusLayer = undefined; focusFrame = undefined; focusDetail = undefined; intervalFocus = undefined; focusBySeries.clear(); renderedPaths.clear(); gestures?.destroy(); motion.destroy(); channel?.leave(); exports.forEach(controller => controller.abort()); exports.clear(); observer.disconnect(); if (raf) win.cancelAnimationFrame(raf); if (scrollFrame) win.cancelAnimationFrame(scrollFrame); if (ganttScrollFrame) win.cancelAnimationFrame(ganttScrollFrame); removeListeners(); win.removeEventListener('scroll', scrollDetail); win.removeEventListener('resize', scrollDetail); clearInteractionIndices(); regionHit = undefined; seriesRanks = new Uint32Array(0); navigationGroups = [];root.remove();for(const element of [drawing,rowScroll,legend,detail,table,plotRegion,chartArea,root])element.replaceChildren();mount=Object.freeze({instanceId:id}); },
   } };
 }

@@ -35,7 +35,8 @@ const simplePointArrays = new WeakSet<object>();
 const presentationCheckedData = new WeakSet<object>();
 export function snapshot<T>(input: T, allowUndefined = false, previous?: T): T {
   const active = new Set<object>(); let count = 0;
-  const limit = allowUndefined ? 2000000 : 250000;
+  const isGantt = input !== null && typeof input === 'object' && Object.getOwnPropertyDescriptor(input, 'type')?.value === 'gantt';
+  const limit = allowUndefined ? 2000000 : isGantt ? 1200000 : 250000;
   let lastDetached=true, lastSimplePoint=false;
   const owned = allowUndefined ? ownedFrames : ownedInputs;
   function copy(value: unknown, depth: number, prior?: unknown, priorDetached=false,priorOwned=false,priorSimplePoint=false): unknown {
@@ -268,8 +269,9 @@ function validateOrderedChoices<T>(value: readonly T[], choices: readonly T[], r
 
 export function validateOptions(options: ChartOptions, partialNumberFormats=false): ChartResult<ChartOptions> {
   try {
-    const o = snapshot(options), r = object(o, ['title', 'description', 'unit', 'theme', 'direction', 'width', 'height', 'layout', 'appearance', 'axes', 'legend', 'tooltip', 'viewport', 'hiddenSeriesIds', 'selectedPoints', 'references', 'colorAxis', 'locale', 'themeTokens', 'animation', 'capacity', 'scales', 'hierarchy', 'referenceBands', 'referenceBandStyles', 'referenceLabels', 'referenceStyles', 'annotations', 'responsive', 'accessibility', 'formatting', 'downloadMenu', 'downloadMenuPosition', 'toolbar']);
+    const o = snapshot(options), r = object(o, ['title', 'description', 'unit', 'theme', 'direction', 'width', 'height', 'layout', 'appearance', 'axes', 'legend', 'tooltip', 'viewport', 'hiddenSeriesIds', 'selectedPoints', 'references', 'colorAxis', 'locale', 'themeTokens', 'animation', 'capacity', 'scales', 'hierarchy', 'gantt', 'referenceBands', 'referenceBandStyles', 'referenceLabels', 'referenceStyles', 'annotations', 'responsive', 'accessibility', 'formatting', 'downloadMenu', 'downloadMenuPosition', 'toolbar']);
     if (Object.values(r).some(v => v === null)) throw Error('NULL_OPTION');
+    if (o.gantt !== undefined) checkOwnedRanges(object(o.gantt, ['rowHeight']), ['rowHeight'], 16, 96);
     if (o.downloadMenu !== undefined) validateOrderedChoices(o.downloadMenu, downloadFormats, 'INVALID_DOWNLOAD_MENU');
     checkOption(o.downloadMenuPosition, toolbarPositions, 'INVALID_DOWNLOAD_MENU_POSITION');
     if (o.toolbar !== undefined) {
@@ -425,7 +427,7 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
       }
     }
     if (o.animation) { const a = object(o.animation, ['enabled', 'duration', 'revision']); booleans(a, ['enabled']); checkRange(a.duration, 0, 2000); if (a.revision !== undefined && (!Number.isSafeInteger(a.revision) || Number(a.revision) < 0)) throw Error('INVALID_ANIMATION_REVISION'); }
-    if (o.capacity) { const c = object(o.capacity, ['points', 'categories']); checkInteger(c.points, 1, 50000, 'INTEGER_CAPACITY_REQUIRED'); checkInteger(c.categories, 1, 10000, 'INTEGER_CAPACITY_REQUIRED'); }
+    if (o.capacity) { const c = object(o.capacity, ['points', 'categories']); checkInteger(c.points, 1, 100000, 'INTEGER_CAPACITY_REQUIRED'); checkInteger(c.categories, 1, 10000, 'INTEGER_CAPACITY_REQUIRED'); }
     for (const key of ['risingColor', 'fallingColor'] as const) checkPaint(o.appearance?.[key]);
     checkRange(o.appearance?.labelLimit, 1, 200);
     if (o.annotations) for (const a of boundedList(o.annotations, 100, 'ANNOTATION_LIMIT')) {
@@ -466,7 +468,7 @@ export function planWebChart(data: ChartData, options: ChartOptions, size: Reado
   const checked = validateOptions(options); if (checked.status === 'invalid') return checked;
   return planWith(planDefaultChart, data, resolveResponsive(checked.value, checked.value.width ?? size.width), size, hidden, ports);
 }
-export function planWith(planner: ChartPlanner, data: ChartData, options: ChartOptions, size: Readonly<{ width: number; height: number }>, hidden: readonly string[] = [], ports: ChartPlanningPorts = {}): ChartResult<PlanFrame> {
+export function planWith(planner: ChartPlanner, data: ChartData, options: ChartOptions, size: Readonly<{ width: number; height: number }>, hidden: readonly string[] = [], ports: ChartPlanningPorts = {}, ganttFirstRow = 0): ChartResult<PlanFrame> {
   try {
     const safe = snapshot(data);
     const record = object(safe);
@@ -496,6 +498,8 @@ export function planWith(planner: ChartPlanner, data: ChartData, options: ChartO
     }
     const validated = validateOptions(options); if (validated.status === 'invalid') return validated;
     const o = validated.value, { type, ...definition } = safe, layout = o.layout;
+    if (o.gantt !== undefined && type !== 'gantt') return invalid('GANTT_OPTIONS_UNSUPPORTED_FOR_TYPE', 'options.gantt');
+    if (type !== 'gantt' && (o.capacity?.points ?? 0) > 50_000) return invalid('OPTION_OUT_OF_RANGE', 'options.capacity.points');
     const pointError = pointStyleError(safe, o);
     if (pointError) return invalid(pointError, 'options.appearance.points');
 if (layout) {
@@ -528,6 +532,7 @@ if (layout) {
     }
     if (type === 'fan' && o.appearance?.centerName) plan.centerName = o.appearance.centerName;
     const calculation = { ...size, hiddenSeriesIds: hidden } as { -readonly [K in keyof PlanOptions]: PlanOptions[K] };
+    if (type === 'gantt') calculation.gantt = {rowHeight: o.gantt?.rowHeight ?? 24, firstRow: ganttFirstRow};
     if (layout?.stacking && type !== 'windrose') calculation.stacking = layout.stacking;
     if (layout?.stackGroups) calculation.stackGroups = layout.stackGroups;
     if (layout && ['pie', 'donut', 'gauge'].includes(type)) {

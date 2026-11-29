@@ -1,7 +1,8 @@
 {
-  "version": "0.1.5",
-  "archive": "vendor/neural-charts-core-0.1.5-19f95de32acd.tgz",
-  "sha256": "19f95de32acdf145960e33bce56037c4d7f77cd83cc9bc0dfb095f4e7a8aac57",
+  "version": "0.1.7",
+  "archive": "vendor/neural-charts-core-0.1.7-2393e3a72062.tgz",
+  "sha256": "2393e3a720625355a92a8e16c4af5bcb52a1249c4615298bf37218b4265790d6",
+  "ownerHead": "d0da2d18649d14312c8ff1c0a1f313f2352de1ac",
   "published": false,
-  "validated": "Isolated dense numeric point validation."
+  "validated": "Gantt window calculation and Web scale verification."
 }
