@@ -667,7 +667,19 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     }
     legend.style.gap=options.legend?.itemSpacing===undefined?'8px 16px':options.legend.itemSpacing+'px';
     paintToolbar(labels);
-    scroll = frame.viewport && options.viewport?.pan !== false
+    if (options.gantt?.navigator && !ganttNavigator) {
+      ganttNavigator = createGanttNavigator(doc, value => {
+        const result = proposeViewport(value, true);
+        if (result.status === 'invalid') mount.onDiagnostic?.(result.diagnostic);
+      });
+      plotRegion.append(ganttNavigator.root);
+    }
+    const navigatorVisible = ganttNavigator?.paint(frame, options) ?? false;
+    if (ganttNavigator) {
+      if (!navigatorVisible && ganttNavigator.root.contains(current)) root.focus({preventScroll: true});
+      ganttNavigator.root.hidden = !navigatorVisible;
+    }
+    scroll = !navigatorVisible && frame.viewport && options.viewport?.pan !== false
       ? horizontalViewportScroll(frame.viewport, frame.family === 'bar' || frame.family === 'vbp' || frame.ganttRows?.orientation === 'vertical')
       : undefined;
     if (scrollbar === current && !scroll) root.focus({preventScroll:true});
@@ -677,18 +689,6 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       scrollbar.max = String(scroll.max);
       scrollbar.value = String(scroll.position);
       scrollbar.style.setProperty('--nc-scroll-thumb', scroll.visible * 100 + '%');
-    }
-    if (options.gantt?.navigator && !ganttNavigator) {
-      ganttNavigator = createGanttNavigator(doc, value => {
-        const result = proposeViewport(value, true);
-        if (result.status === 'invalid') mount.onDiagnostic?.(result.diagnostic);
-      });
-      plotRegion.append(ganttNavigator.root);
-    }
-    if (ganttNavigator) {
-      const visible = ganttNavigator.paint(frame, options);
-      if (!visible && ganttNavigator.root.contains(current)) root.focus({preventScroll: true});
-      ganttNavigator.root.hidden = !visible;
     }
     showDetail();
     if (destroyed) return;

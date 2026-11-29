@@ -14,9 +14,140 @@ const forcedSeriesStyles = `
   [data-nc-web] span[data-forced-series="3"]::before { content: "━·" }
 }
 `;
+const ganttNavigatorStyles = `
+[data-gantt-navigator] {
+  min-width: 0;
+  margin-block-start: 12px;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--nc-range-border);
+  --nc-range-accent: var(--nc-focus, #2563eb);
+  --nc-range-tint: color-mix(in srgb, var(--nc-range-accent) 8%, transparent);
+}
+[data-gantt-navigator] h3 { margin: 0 0 6px; font-size: .875rem; font-weight: 650 }
+[data-gantt-navigator] .nc-range-toolbar {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+[data-gantt-navigator] .nc-range-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 120px), 1fr));
+  gap: 6px 8px;
+  flex: 0 1 270px;
+  min-width: 0;
+}
+[data-gantt-navigator] .nc-range-fields:has([type="datetime-local"]) {
+  flex-basis: 480px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+}
+[data-gantt-navigator] label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  font-size: .75rem;
+  color: var(--nc-range-muted);
+}
+[data-gantt-navigator] label input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 32px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--nc-range-border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: .8125rem;
+  font-variant-numeric: tabular-nums;
+}
+[data-nc-web] [data-gantt-navigator] .nc-range-presets { display: flex; flex-wrap: wrap; gap: 4px }
+[data-nc-web] [data-gantt-navigator] .nc-range-presets button {
+  min-height: 32px;
+  padding: 4px 9px;
+  border-color: var(--nc-range-border);
+  font-size: .8125rem;
+}
+[data-nc-web] [data-gantt-navigator] .nc-range-presets button[aria-pressed="true"] {
+  border-color: var(--nc-range-accent);
+  background: var(--nc-range-tint);
+  font-weight: 600;
+}
+[data-gantt-navigator] .nc-range-rail {
+  position: relative;
+  margin: 11px 13px 0;
+  height: 38px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--nc-range-border) 30%, transparent);
+}
+[data-gantt-navigator] .nc-range-rail svg { display: block; width: 100%; height: 100%; border-radius: inherit }
+[data-gantt-navigator] .nc-range-rail svg rect { fill: var(--nc-range-tint) }
+[data-gantt-navigator] .nc-range-rail svg path { fill: color-mix(in srgb, var(--nc-range-accent) 35%, var(--nc-range-border)) }
+[data-nc-web] [data-gantt-navigator] .nc-range-window {
+  position: absolute;
+  inset-block: 0;
+  border: 1px solid var(--nc-range-accent);
+  border-radius: 4px;
+  padding: 0;
+  touch-action: pan-y;
+  cursor: grab;
+}
+[data-nc-web] [data-gantt-navigator] .nc-range-window[aria-disabled="true"] { cursor: default }
+[data-nc-web] [data-gantt-navigator] .nc-range-window:not([aria-disabled="true"]):active { cursor: grabbing }
+[data-gantt-navigator] .nc-range-rail input {
+  appearance: none;
+  position: absolute;
+  margin: 0;
+  left: -13px;
+  top: 0;
+  width: calc(100% + 26px);
+  height: 100%;
+  background: transparent;
+  pointer-events: none;
+  color: var(--nc-range-accent);
+}
+[data-gantt-navigator] .nc-range-rail input::-webkit-slider-thumb {
+  appearance: none;
+  width: 26px;
+  height: 38px;
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(currentColor, currentColor) center / 5px 23px no-repeat;
+  pointer-events: auto;
+  cursor: ew-resize;
+}
+[data-gantt-navigator] .nc-range-rail input::-moz-range-thumb {
+  width: 26px;
+  height: 38px;
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(currentColor, currentColor) center / 5px 23px no-repeat;
+  pointer-events: auto;
+  cursor: ew-resize;
+}
+[data-gantt-navigator] input:focus-visible { outline: 2px solid var(--nc-range-accent); outline-offset: 1px }
+[data-gantt-navigator] .nc-range-rail input:focus-visible::-webkit-slider-thumb { background-size: 9px 26px }
+[data-gantt-navigator] .nc-range-rail input:focus-visible::-moz-range-thumb { background-size: 9px 26px }
+[data-gantt-navigator] .nc-range-ruler {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 13px 0;
+  color: var(--nc-range-muted);
+  font-size: .75rem;
+}
+[data-gantt-navigator] .nc-range-ruler span:last-child { text-align: right }
+@media (forced-colors: active) {
+  [data-gantt-navigator] { --nc-range-accent: Highlight; --nc-range-border: GrayText; --nc-range-muted: CanvasText }
+  [data-gantt-navigator] .nc-range-rail input::-webkit-slider-thumb { forced-color-adjust: none }
+  [data-gantt-navigator] .nc-range-rail input::-moz-range-thumb { forced-color-adjust: none }
+}
+`;
 /** One bounded stylesheet per rendering scope, including native Shadow DOM. */
 export function ensureChartStyles(host:HTMLElement):void{
   const document=host.ownerDocument,root=host.getRootNode(),scope=root instanceof document.defaultView!.ShadowRoot?root:document;
-  let style=sheets.get(scope);if(!style){style=document.createElement('style');style.dataset.neuralChartsStyle='';style.textContent=css+forcedSeriesStyles;sheets.set(scope,style);}
+  let style=sheets.get(scope);if(!style){style=document.createElement('style');style.dataset.neuralChartsStyle='';style.textContent=css+forcedSeriesStyles+ganttNavigatorStyles;sheets.set(scope,style);}
   if(style.getRootNode()!==scope)(scope===document?(document.head??document.documentElement):scope).append(style);
 }
