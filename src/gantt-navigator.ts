@@ -2,11 +2,11 @@ import type { PlanFrame, PlanViewportValue } from '@neural-charts/core';
 import type { ChartGanttNavigatorOptions, ChartOptions } from './types.js';
 import { numberFormatter } from './format.js';
 import { themeTokens } from './theme.js';
+import { ganttDay as day, ganttDefaultPresets, ganttPresetLabel, ganttPresetWindow, type GanttPreset } from './gantt-range.js';
 
 const binCount = 48;
 const steps = 1000;
 const ns = 'http://www.w3.org/2000/svg';
-const day = 86_400_000;
 const clamp = (value: number, minimum: number, maximum: number) => Math.min(maximum, Math.max(minimum, value));
 
 function overview(tasks: PlanFrame['ganttTasks'], minimum: number, maximum: number) {
@@ -78,12 +78,13 @@ export function createGanttNavigator(doc: Document, propose: (value: PlanViewpor
   });
   root.append(title, toolbar, rail, ruler);
   let config: ChartGanttNavigatorOptions | undefined, locale: string | undefined;
+  let timedPresets = false;
   let tasks: PlanFrame['ganttTasks'], minimum = NaN, maximum = NaN, minSpan = 0;
   let start = NaN, end = NaN, daily = false, canPan = false;
   let inputType = '', divisions = steps;
   let drag: {id: number; x: number; width: number; next: readonly [number, number]} | undefined;
   let format: (value: number) => string = String;
-  let shortcuts: {button: HTMLButtonElement; span: number | undefined}[] = [];
+  let shortcuts: {button: HTMLButtonElement; preset: GanttPreset | undefined}[] = [];
 
   function fieldValue(value: number): string {
     if (inputType === 'number') return String(value);
@@ -108,10 +109,6 @@ export function createGanttNavigator(doc: Document, propose: (value: PlanViewpor
       input.setAttribute('aria-valuetext', format(value));
       date.value = fieldValue(value);
     });
-    for (const {button, span} of shortcuts) {
-      const active = span === undefined ? full : !full && Math.abs(nextEnd - nextStart - Math.max(span, minSpan)) <= width * 1e-9;
-      button.setAttribute('aria-pressed', String(active));
-    }
   }
 
   function resize(index: number, value: number, gap: number): readonly [number, number] {
@@ -231,28 +228,37 @@ export function createGanttNavigator(doc: Document, propose: (value: PlanViewpor
         date.max = fieldValue(maximum);
       }
     }
-    if (locale !== options.locale || config !== next) {
+    if (locale !== options.locale || config !== next || timedPresets !== timed) {
       locale = options.locale;
       config = next;
-      const es = locale === 'es';
+      timedPresets = timed;
       presetGroup.replaceChildren();
       shortcuts = [];
-      function add(label: string, span?: number): void {
+      function add(label: string, preset?: GanttPreset): void {
         const button = doc.createElement('button');
         button.type = 'button';
         button.textContent = label;
-        button.addEventListener('click', () => {
-          const width = Math.min(maximum - minimum, Math.max(span ?? maximum - minimum, minSpan));
-          const right = Math.max(minimum + width, end);
-          apply([Math.max(minimum, right - width), right]);
-        });
+        button.addEventListener('click', () => apply(preset
+          ? ganttPresetWindow(preset, minimum, maximum, end, minSpan)
+          : [minimum, maximum]));
         presetGroup.append(button);
-        shortcuts.push({button, span});
+        shortcuts.push({button, preset});
       }
-      for (const {label, span} of next.presets ?? []) add(label, span);
-      add(es ? 'Todo' : 'All');
+      for (const preset of next.presets ?? (timed ? ganttDefaultPresets : [])) {
+        add(ganttPresetLabel(preset, options.locale ?? 'en'), preset);
+      }
+      if (next.showReset !== false) add(locale === 'es' ? 'Todo' : 'All');
     }
     showRange(start, end);
+    const full = start === minimum && end === maximum;
+    windowControl.toggleAttribute('data-compact', (end - start) * 25 < maximum - minimum);
+    const tolerance = (maximum - minimum) * 1e-9;
+    for (const {button, preset} of shortcuts) {
+      const [from, to] = preset ? ganttPresetWindow(preset, minimum, maximum, end, minSpan) : domain;
+      button.setAttribute('aria-pressed', String(preset
+        ? !full && Math.abs(start - from) <= tolerance && Math.abs(end - to) <= tolerance
+        : full));
+    }
     return true;
   }};
 }

@@ -108,6 +108,8 @@ const ganttNavigatorStyles = `
   pointer-events: none;
   color: var(--nc-range-accent);
 }
+[data-gantt-navigator] .nc-range-window[data-compact] + input { translate: -8px }
+[data-gantt-navigator] .nc-range-window[data-compact] ~ input:last-of-type { translate: 8px }
 [data-gantt-navigator] .nc-range-rail input::-webkit-slider-thumb {
   appearance: none;
   width: 26px;

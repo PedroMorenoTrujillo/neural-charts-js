@@ -159,8 +159,13 @@ export interface ChartGanttColumn {
 }
 
 export interface ChartGanttNavigatorOptions {
-  /** Named windows ending at the current right bound. The span uses milliseconds on time axes. */
-  readonly presets?: readonly Readonly<{label: string; span: number}>[];
+  /** Replaces the default Day, Week, Month and Year shortcuts on time axes. */
+  readonly presets?: readonly (
+    | Readonly<{label: string; span: number; unit?: never; amount?: never}>
+    | Readonly<{label?: string; unit: 'day' | 'week' | 'month' | 'year'; amount?: number; span?: never}>
+  )[];
+  /** Show the full-range reset. On by default. */
+  readonly showReset?: boolean;
 }
 
 export interface ChartOptions<T extends ChartType = ChartType> {

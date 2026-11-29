@@ -51,7 +51,29 @@ Use `summary: 'children'` to derive a parent interval from the earliest schedule
 
 Set default link styling through `gantt.connectors`. A dependency can override those defaults with `{from: 'predecessor-id', routing: 'straight', color: '#5b4bc4', dash: 'dashed', endMarker: 'arrow'}`. String dependency IDs remain valid. Routes support `straight` and `orthogonal`, and endpoints support `none`, `arrow`, `circle` and `diamond`.
 
-Enable `gantt.navigator: {presets: [{label: '7 days', span: 604800000}]}` alongside `viewport: {axes: 'x'}` to show the schedule overview. Drag either handle or enter the start and end directly. The date inputs follow UTC on time axes. Drag the selected window or use its arrow keys to move it without changing its duration. Presets use milliseconds on time axes and axis units on linear axes. A preset keeps the current end where possible. The All button restores the full range. Controlled charts receive navigator changes through the existing viewport callback.
+Enable `gantt.navigator: {}` alongside `viewport: {axes: 'x'}` to show the schedule overview. Drag either handle or enter the start and end directly. The date inputs follow UTC on time axes. Drag the selected window or use its arrow keys to move it without changing its duration. Controlled charts receive navigator changes through the existing viewport callback.
+
+On time axes the default shortcuts are Day, Week, Month and Year. Use `gantt.navigator.presets` to replace them. The list controls the order. Calendar shortcuts support `unit`, a positive integer `amount` (default 1) and an optional `label`. Months and years follow the UTC calendar, clamping to the last day of a shorter month. Use `{label, span}` for a fixed amount in axis units, which are milliseconds on time axes. A shortcut keeps the current end where possible. The All button restores the full range. Set `showReset: false` to hide it.
+
+```ts
+import type { ChartOptions } from '@neural-charts/web';
+
+const options: ChartOptions<'gantt'> = {
+  viewport: {axes: 'x'},
+  gantt: {
+    navigator: {
+      presets: [
+        {unit: 'day', amount: 3},
+        {unit: 'week', label: '7 days'},
+        {unit: 'day', amount: 10},
+      ],
+    },
+  },
+  animation: {enabled: true},
+};
+```
+
+With animation enabled, changing the visible Gantt range uses a 320 ms linear transition by default. `animation.duration` overrides it. Reduced-motion preferences apply the range immediately.
 
 Add `ChartToolbarAction.Pdf` to `toolbar.actions` to download a single-page PDF from JS/TS or Angular. In JS/TS, `controller.exportPdf({composition: 'chart', pixelRatio: 2})` returns an `application/pdf` Blob. The PDF contains an image of the current view, including the title and legend when visible. Use CSV for the complete task list or SVG for vector output.
 

@@ -276,13 +276,21 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
       checkOption(o.gantt.groupBy, ['task', 'resource'], 'INVALID_GANTT_GROUPING');
       checkOption(o.gantt.orientation, ['horizontal', 'vertical'], 'INVALID_GANTT_ORIENTATION');
       if (o.gantt.navigator !== undefined) {
-        object(o.gantt.navigator, ['presets']);
+        object(o.gantt.navigator, ['presets', 'showReset']);
+        if (o.gantt.navigator.showReset !== undefined && typeof o.gantt.navigator.showReset !== 'boolean') throw Error('INVALID_GANTT_RESET');
         if (o.viewport?.axes !== 'x') throw Error('GANTT_NAVIGATOR_REQUIRES_TIME_VIEWPORT');
         if (o.gantt.navigator.presets !== undefined) {
           for (const preset of boundedList(o.gantt.navigator.presets, 8, 'INVALID_GANTT_PRESETS')) {
-            const entry = object(preset, ['label', 'span']);
-            if (typeof entry.label !== 'string' || !entry.label.trim() || entry.label.length > 80 ||
-                typeof entry.span !== 'number' || !Number.isFinite(entry.span) || entry.span <= 0) throw Error('INVALID_GANTT_PRESET');
+            const entry = object(preset, ['label', 'span', 'unit', 'amount']);
+            if (entry.label !== undefined && (typeof entry.label !== 'string' || !entry.label.trim() || entry.label.length > 80)) throw Error('INVALID_GANTT_PRESET');
+            if (entry.unit === undefined) {
+              if (entry.label === undefined || typeof entry.span !== 'number' || !Number.isFinite(entry.span) ||
+                  entry.span <= 0 || entry.amount !== undefined) throw Error('INVALID_GANTT_PRESET');
+            } else {
+              checkOption(entry.unit, ['day', 'week', 'month', 'year'], 'INVALID_GANTT_PRESET');
+              if (entry.span !== undefined || entry.amount !== undefined &&
+                  (typeof entry.amount !== 'number' || !Number.isSafeInteger(entry.amount) || entry.amount <= 0)) throw Error('INVALID_GANTT_PRESET');
+            }
           }
         }
       }
@@ -525,6 +533,10 @@ export function planWith(planner: ChartPlanner, data: ChartData, options: ChartO
     const validated = validateOptions(options); if (validated.status === 'invalid') return validated;
     const o = validated.value, { type, ...definition } = safe, layout = o.layout;
     if (o.gantt !== undefined && type !== 'gantt') return invalid('GANTT_OPTIONS_UNSUPPORTED_FOR_TYPE', 'options.gantt');
+    if (safe.type === 'gantt' && safe.axes?.x?.type !== 'time' &&
+        o.gantt?.navigator?.presets?.some(preset => preset.unit !== undefined)) {
+      return invalid('GANTT_CALENDAR_PRESETS_REQUIRE_TIME_AXIS', 'options.gantt.navigator.presets');
+    }
     if (type !== 'gantt' && (o.capacity?.points ?? 0) > 50_000) return invalid('OPTION_OUT_OF_RANGE', 'options.capacity.points');
     const pointError = pointStyleError(safe, o);
     if (pointError) return invalid(pointError, 'options.appearance.points');

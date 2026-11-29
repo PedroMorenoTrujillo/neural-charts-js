@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {chartCapabilities, chartTypes, describeChartData, exportChartCsv, planWebChart, renderChartSvg} from '../dist/index.js';
+import {ganttDefaultPresets, ganttPresetLabel, ganttPresetWindow} from '../dist/gantt-range.js';
 
 const day = 86_400_000;
 const data = {
@@ -110,4 +111,25 @@ test('requires a time viewport and positive durations for the Gantt navigator', 
   assert.equal(planWebChart(data, {...options, viewport: {axes: 'x'}, gantt: {
     navigator: {presets: [{label: 'Zero', span: 0}]},
   }}, size).diagnostic.reason, 'INVALID_GANTT_PRESET');
+  assert.equal(planWebChart(data, {...options, gantt: {navigator: {presets: [{unit: 'month', amount: 2}]} }}, size).status, 'ok');
+  assert.equal(planWebChart(data, {...options, gantt: {navigator: {presets: [{unit: 'month', amount: 0}]} }}, size).diagnostic.reason, 'INVALID_GANTT_PRESET');
+  assert.equal(planWebChart({...data, axes: {x: {...data.axes.x, type: 'linear'}}}, {
+    ...options, gantt: {navigator: {presets: [{unit: 'year'}]}},
+  }, size).diagnostic.reason, 'GANTT_CALENDAR_PRESETS_REQUIRE_TIME_AXIS');
+});
+
+test('calendar presets clamp month ends and preserve UTC time across leap years', () => {
+  const timestamp = (value) => Date.parse(value);
+  const min = timestamp('2023-01-01'), max = timestamp('2025-12-31');
+  function range(preset, end, expected, minimum = min) {
+    assert.deepEqual(ganttPresetWindow(preset, minimum, max, timestamp(end), 0), expected.map(timestamp));
+  }
+  range({unit: 'month'}, '2024-03-31T14:30:00Z', ['2024-02-29T14:30:00Z', '2024-03-31T14:30:00Z']);
+  range({unit: 'year'}, '2024-02-29', ['2023-02-28', '2024-02-29']);
+  range({unit: 'month'}, '2024-02-01', ['2024-01-31', '2024-02-29'], timestamp('2024-01-31'));
+  range({unit: 'day', amount: 10}, '2025-03-12T23:00:00Z', ['2025-03-02T23:00:00Z', '2025-03-12T23:00:00Z']);
+  range({label: 'Fixed', span: 3 * day}, '2025-03-12', ['2025-03-09', '2025-03-12']);
+  assert.deepEqual(ganttDefaultPresets.map(preset => ganttPresetLabel(preset, 'es')), ['Día', 'Semana', 'Mes', 'Año']);
+  assert.equal(ganttPresetLabel({unit: 'month', amount: 2}, 'en'), '2 months');
+  assert.equal(ganttPresetLabel({unit: 'week', label: 'Sprint'}, 'es'), 'Sprint');
 });

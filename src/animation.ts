@@ -12,12 +12,22 @@ export function chartMotion(window: Window, target: HTMLElement, getFrame: () =>
   let current: Animation | undefined, initialized = false, disposed = false;
   const cancel = () => { current?.cancel(); current = undefined; };
   return {
-    apply(options: ChartOptions, changed: boolean): void {
+    apply(options: ChartOptions, changed: boolean, previousGanttRange?: readonly [number, number]): void {
       cancel(); const initial = !initialized; initialized = true;
       if (disposed || !changed || !options.animation?.enabled || prefersReducedMotion(window) || typeof target.animate !== 'function') return;
-      const duration = options.animation.duration ?? (initial ? 240 : 160);
+      const duration = options.animation.duration ?? (previousGanttRange ? 320 : initial ? 240 : 160);
       if (!duration) return;
       const frame = getFrame();
+      const ganttRange = previousGanttRange && frame.viewport?.displayed.x;
+      if (previousGanttRange && ganttRange) {
+        const svg = target.querySelector('svg');
+        if (!svg) return;
+        const direction = Math.sign(ganttRange[0] - previousGanttRange[0] + ganttRange[1] - previousGanttRange[1]);
+        const offset = direction * (frame.viewport?.reversed.x ? -6 : 6);
+        const translation = frame.ganttRows?.orientation === 'vertical' ? `0px ${offset}px` : `${offset}px 0px`;
+        animate(svg, [{opacity: .56, translate: translation}, {opacity: 1, translate: '0px 0px'}], duration);
+        return;
+      }
       const marks = target.querySelector<SVGGElement>('[data-layer="marks"]');
       if (!marks || !frame.observations.length) return;
       const geometry = marks.querySelector<SVGGElement>('[data-layer="geometry"]') ?? marks;
@@ -39,11 +49,15 @@ export function chartMotion(window: Window, target: HTMLElement, getFrame: () =>
       } else {
         keyframes = [{ opacity: initial ? 0 : .55 }, { opacity: 1 }];
       }
-      const animation = geometry.animate(keyframes, { duration, easing: 'linear' });
-      current = animation;
-      animation.onfinish = () => { if (current === animation) current = undefined; animation.cancel(); };
+      animate(geometry, keyframes, duration);
     },
     cancel,
     destroy(): void { disposed = true; cancel(); },
   };
+
+  function animate(node: Element, keyframes: Keyframe[], duration: number): void {
+    const animation = node.animate(keyframes, { duration, easing: 'linear' });
+    current = animation;
+    animation.onfinish = () => { if (current === animation) current = undefined; animation.cancel(); };
+  }
 }

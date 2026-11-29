@@ -531,7 +531,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     renderPage();
   }
   function tableToggled(): void { if (!destroyed && table.open) rawTable(); }
-  function paint(changed: boolean): void {
+  function paint(changed: boolean, rangeBefore?: readonly [number, number], rowScrollChanged = false): void {
     const labels = messages(options.locale);
     if(root.isConnected)ensureChartStyles(host);
     status.style.cssText = frame.observations.length ? help.style.cssText : visibleStatusStyle;
@@ -695,7 +695,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     rawTable(); root.dataset.revision = String(revision); root.dataset.type = data.type;
     const replay = options.animation?.revision !== undefined && options.animation.revision !== lastAnimationRevision;
     lastAnimationRevision = options.animation?.revision;
-    if (root.isConnected) motion.apply(options, changed || replay);
+    if (root.isConnected) motion.apply(options, replay || changed && (!rowScrollChanged || rangeBefore !== undefined), replay ? undefined : rangeBefore);
     if (focused && (doc.activeElement !== focused || focused.disabled)) {
       for (const target of root.querySelectorAll<HTMLButtonElement>('button[data-action]')) {
         if (target.dataset.action !== focused.dataset.action || target.dataset.series !== focused.dataset.series) continue;
@@ -751,6 +751,12 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     let owned: PlanFrame; try { owned = changed && !immutable ? snapshot(result.value, true) : Object.freeze(result.value); } catch { return invalid('FRAME_RESOURCE_LIMIT', 'data'); }
     const dataChanged = data !== undefined && next !== data;
     const previousRowHeight = frame?.ganttRows?.rowHeight;
+    const ganttViewport = !dataChanged && frame?.family === 'gantt' && owned.family === 'gantt'
+      ? frame.viewport?.displayed.x : undefined;
+    const nextWindow = owned.viewport?.displayed.x;
+    const rangeBefore = ganttViewport && nextWindow && (ganttViewport[0] !== nextWindow[0] || ganttViewport[1] !== nextWindow[1])
+      ? ganttViewport : undefined;
+    const rowScrollChanged = owned.family === 'gantt' && frame?.ganttRows?.first !== owned.ganttRows?.first;
     const selectionWasControlled = options.selectedPoints !== undefined;
     if(contentChanged){domContent?.destroy();domContent=undefined;content=prepared;contentReference=requestedContent;lastDrawing='';}contentErrors.clear();
     const replayed = options.animation?.revision !== o.animation?.revision && o.animation?.revision !== undefined;
@@ -809,7 +815,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     }
     else if (options.selectedPoints) selection = options.selectedPoints;
     if (!point()) active = undefined;
-    paint(changed);
+    paint(changed, rangeBefore, rowScrollChanged);
     firstGanttRow = owned.ganttRows?.first ?? 0;
     if (owned.ganttRows && (requestedRow !== firstGanttRow || previousRowHeight !== owned.ganttRows.rowHeight)) {
       rowScroll.scrollTop = firstGanttRow * owned.ganttRows.rowHeight;
