@@ -272,9 +272,20 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
     const o = snapshot(options), r = object(o, ['title', 'description', 'unit', 'theme', 'direction', 'width', 'height', 'layout', 'appearance', 'axes', 'legend', 'tooltip', 'viewport', 'hiddenSeriesIds', 'selectedPoints', 'references', 'colorAxis', 'locale', 'themeTokens', 'animation', 'capacity', 'scales', 'hierarchy', 'gantt', 'referenceBands', 'referenceBandStyles', 'referenceLabels', 'referenceStyles', 'annotations', 'responsive', 'accessibility', 'formatting', 'downloadMenu', 'downloadMenuPosition', 'toolbar']);
     if (Object.values(r).some(v => v === null)) throw Error('NULL_OPTION');
     if (o.gantt !== undefined) {
-      checkOwnedRanges(object(o.gantt, ['rowHeight', 'groupBy', 'orientation', 'connectors', 'columns', 'navigator']), ['rowHeight'], 16, 96);
+      checkOwnedRanges(object(o.gantt, ['rowHeight', 'groupBy', 'orientation', 'connectors', 'columns', 'navigator', 'editing']), ['rowHeight'], 16, 96);
       checkOption(o.gantt.groupBy, ['task', 'resource'], 'INVALID_GANTT_GROUPING');
       checkOption(o.gantt.orientation, ['horizontal', 'vertical'], 'INVALID_GANTT_ORIENTATION');
+      if (o.gantt.editing !== undefined) {
+        const edit = object(o.gantt.editing, ['move', 'resize', 'reassign', 'step', 'minDuration']);
+        if (o.viewport?.axes !== 'x') throw Error('GANTT_EDITING_REQUIRES_TIME_VIEWPORT');
+        for (const key of ['move', 'resize', 'reassign']) {
+          if (edit[key] !== undefined && typeof edit[key] !== 'boolean') throw Error('INVALID_GANTT_EDITING');
+        }
+        if (o.gantt.editing.step !== undefined && (!(o.gantt.editing.step > 0) || !Number.isFinite(o.gantt.editing.step)) ||
+            o.gantt.editing.minDuration !== undefined && (!(o.gantt.editing.minDuration >= 0) || !Number.isFinite(o.gantt.editing.minDuration))) {
+          throw Error('INVALID_GANTT_EDITING');
+        }
+      }
       if (o.gantt.navigator !== undefined) {
         object(o.gantt.navigator, ['presets', 'showReset']);
         if (o.gantt.navigator.showReset !== undefined && typeof o.gantt.navigator.showReset !== 'boolean') throw Error('INVALID_GANTT_RESET');
@@ -571,7 +582,7 @@ if (layout) {
     if (type === 'fan' && o.appearance?.centerName) plan.centerName = o.appearance.centerName;
     const calculation = { ...size, hiddenSeriesIds: hidden } as { -readonly [K in keyof PlanOptions]: PlanOptions[K] };
     if (type === 'gantt') {
-      const {columns: _columns, navigator: _navigator, ...gantt} = o.gantt ?? {};
+      const {columns: _columns, navigator: _navigator, editing: _editing, ...gantt} = o.gantt ?? {};
       calculation.gantt = {rowHeight: 24, ...gantt, firstRow: ganttFirstRow};
     }
     if (layout?.stacking && type !== 'windrose') calculation.stacking = layout.stacking;

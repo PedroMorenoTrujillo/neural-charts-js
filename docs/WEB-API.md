@@ -75,6 +75,37 @@ const options: ChartOptions<'gantt'> = {
 
 With animation enabled, changing the visible Gantt range uses a 320 ms linear transition by default. `animation.duration` overrides it. Reduced-motion preferences apply the range immediately.
 
+#### Edit tasks
+
+Set `gantt.editing: {}` and `viewport: {axes: 'x'}` to make visible tasks editable. Select a task to show its handles. Drag the center to move the task or drop it on another visible resource row. Drag either endpoint to change the duration. The move handle retains the duration, and a milestone has only a move handle. Unscheduled and automatically dated summary tasks remain read-only.
+
+- Disable operations individually with `move: false`, `resize: false` or `reassign: false`. Reassignment requires resource grouping.
+- Set `step` to the snap increment and `minDuration` to the shortest allowed interval. Use milliseconds on time axes and axis units on numeric axes. The default step is one day or one numeric unit.
+- With a handle focused, arrow keys along the time axis change the date. With the move handle focused, arrows across the rows change the resource. Escape cancels a drag.
+- In JS/TS, receive a `ChartGanttTaskEdit` with `onGanttTaskEdit`. Without that callback the renderer emits the bubbling `neural-gantt-task-edit` DOM event, which can be bound on the Angular chart. The proposal contains previous and next dates and resource IDs. Use `applyGanttTaskEdit` to create the updated data and pass it back to the chart.
+- Updating an editable schedule preserves its current zoom when the timeline axis stays the same. Set an explicit viewport value or call `resetViewport()` to change the zoom.
+
+```ts
+import { applyGanttTaskEdit, createChart, type ChartGanttData } from '@neural-charts/web';
+
+export function mountSchedule(host: HTMLElement, initial: ChartGanttData) {
+  let data = initial;
+  const result = createChart(host, data, {
+    viewport: {axes: 'x'},
+    gantt: {editing: {step: 86400000, minDuration: 86400000}},
+  }, {
+    instanceId: 'editable-schedule',
+    onGanttTaskEdit(edit) {
+      const next = applyGanttTaskEdit(data, edit);
+      if (next.status === 'ok' && result.status === 'ok' && result.value.update(next.value).status === 'ok') {
+        data = next.value;
+      }
+    },
+  });
+  return result;
+}
+```
+
 Add `ChartToolbarAction.Pdf` to `toolbar.actions` to download a single-page PDF from JS/TS or Angular. In JS/TS, `controller.exportPdf({composition: 'chart', pixelRatio: 2})` returns an `application/pdf` Blob. The PDF contains an image of the current view, including the title and legend when visible. Use CSV for the complete task list or SVG for vector output.
 
 ## Owner lifecycle and events

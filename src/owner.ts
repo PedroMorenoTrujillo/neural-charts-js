@@ -22,6 +22,7 @@ import { detailPosition } from './tooltip.js';
 import { exportChartCsv, rasterizeChartJpeg, rasterizeChartSvg, type PdfExportOptions, type PngExportOptions } from './export.js';
 import { viewportInput } from './gestures.js';
 import { createGanttNavigator } from './gantt-navigator.js';
+import { createGanttEditor } from './gantt-edit.js';
 import { bindListeners } from './listeners.js';
 import { chartMotion } from './animation.js';
 import type { ChartSyncChannel } from './synchronization.js';
@@ -149,6 +150,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   ganttColumns.dataset.ganttColumnScroll = '';
   plotRegion.append(drawing, scrollbar, ganttColumns);
   let ganttNavigator: ReturnType<typeof createGanttNavigator> | undefined;
+  let ganttEditor: ReturnType<typeof createGanttEditor> | undefined;
   let scroll: ReturnType<typeof horizontalViewportScroll>, scrollFrame = 0;
   let firstGanttRow = 0, ganttScrollFrame = 0;
   let downloadToolbar: HTMLDivElement | undefined;
@@ -222,6 +224,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       target.removeAttribute('data-nc-path');
       if (resource.reusable) { const same = paths.get(resource.commands) ?? []; same.push(target); paths.set(resource.commands, same); }
     }
+    ganttEditor?.beforeDraw();
     domContent?.clear(['axisLabel','dataLabel']);renderedPaths = paths; drawing.replaceChildren(next);
     const marks = next.querySelector('[data-layer="marks"]');
     focusLayer = marks ? svgElement('g', {'data-layer': 'focus', 'pointer-events': 'none'}) : undefined;
@@ -274,6 +277,19 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       }));
     }
     const chosen = new Set(selection.map(pointKey));
+    if (options.gantt?.editing && !ganttEditor) {
+      ganttEditor = createGanttEditor(drawing,
+        () => ({frame, options: options.gantt?.editing, resources: data.type === 'gantt' ? data.resources : undefined,
+          svg: plotElement(), inset, locale: options.locale, keyboard: options.accessibility?.keyboard !== false}),
+        locate,
+        () => { gestures?.cancel(); motion.cancel(); detail.hidden = true; },
+        edit => {
+          if (mount.onGanttTaskEdit) mount.onGanttTaskEdit(edit);
+          else root.dispatchEvent(new win.CustomEvent('neural-gantt-task-edit', {detail: edit, bubbles: true, composed: true}));
+        },
+        () => root.focus({preventScroll: true}));
+    }
+    ganttEditor?.paint(selection[0] ? observationForKey(pointKey(selection[0])) : undefined);
     if (active) chosen.add(pointKey(active));
     for (const key of chosen) { const o = observationForKey(key); if (!o) continue;
       const projected = focusShape(o);
@@ -705,26 +721,38 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       root.focus({preventScroll: true});
     }
   }
-  function commit(nextData:ChartData,nextOptions:ChartOptions,nextContent?:ChartContentPorts,replaceContent=false):ChartResult<number>{
-    if(destroyed)return invalid('DESTROYED');if(committing||contentDepth)return invalid('REENTRANT_UPDATE');committing=true;try{return performCommit(nextData,nextOptions,nextContent,replaceContent);}finally{committing=false;}
+  function commit(nextData:ChartData,nextOptions:ChartOptions,nextContent?:ChartContentPorts,replaceContent=false,retainEditWindow=false):ChartResult<number>{
+    if(destroyed)return invalid('DESTROYED');if(committing||contentDepth)return invalid('REENTRANT_UPDATE');committing=true;try{return performCommit(nextData,nextOptions,nextContent,replaceContent,retainEditWindow);}finally{committing=false;}
   }
   function commitInteraction(): void {
     const result = commit(data, baseOptions);
     if (result.status === 'invalid') mount.onDiagnostic?.(result.diagnostic);
   }
   function update(d: ChartData, o: ChartOptions | undefined, c: ChartContentPorts | undefined, replaceContent: boolean): ChartResult<number> {
-    const result = commit(d, o ?? baseOptions, c, replaceContent);
+    const result = commit(d, o ?? baseOptions, c, replaceContent, o !== undefined && !viewportControlled);
     if (result.status === 'ok' && o !== undefined) viewportControlled = o.viewport?.value !== undefined;
     return result;
   }
-  function performCommit(nextData: ChartData, nextOptions: ChartOptions,nextContent?:ChartContentPorts,replaceContent=false): ChartResult<number> {
+  function performCommit(nextData: ChartData, nextOptions: ChartOptions,nextContent?:ChartContentPorts,replaceContent=false,retainEditWindow=false): ChartResult<number> {
     if (destroyed) return invalid('DESTROYED');
+    ganttEditor?.cancel();
     if (gestures?.active()) gestures.cancel();
     const checked = validateOptions(nextOptions); if (checked.status === 'invalid') return checked;
     const requestedContent=replaceContent?nextContent:contentReference,contentChanged=requestedContent!==contentReference;let prepared=content;try{if(contentChanged)prepared=prepareContent(requestedContent);}catch{return invalid('INVALID_CONTENT_PORTS','content');}
     let next: ChartData; try { next = snapshot(nextData, false, data); } catch { return invalid('INVALID_DATA', 'data'); }
     if (!next || typeof next !== 'object' || Array.isArray(next)) return invalid('INVALID_DATA', 'data');
-    const resolved=resolveResponsive(checked.value,measureHost()),effective=resolved===checked.value?checked:validateOptions(resolved);if(effective.status==='invalid')return effective;
+    let applied = checked.value;
+    const viewport = applied.viewport;
+    if (retainEditWindow && options.gantt?.editing && applied.gantt?.editing && viewport?.axes === 'x' && viewport.value === undefined &&
+        data.type === 'gantt' && next.type === 'gantt' && next.axes?.x?.type === data.axes.x.type &&
+        next.axes.x.domain?.[0] === data.axes.x.domain?.[0] && next.axes.x.domain?.[1] === data.axes.x.domain?.[1]) {
+      const current = frame.viewport, displayed = current?.displayed.x, axis = current?.bounds.x;
+      if (current && displayed && axis && axis.type !== 'category' && axis.domain &&
+          (displayed[0] !== axis.domain[0] || displayed[1] !== axis.domain[1])) {
+        applied = {...applied, viewport: {...viewport, value: current.value}};
+      }
+    }
+    const resolved=resolveResponsive(applied,measureHost()),effective=resolved===applied?{status:'ok' as const,value:applied}:validateOptions(resolved);if(effective.status==='invalid')return effective;
     const o = effective.value;
     const pointError = pointStyleError(next, o);
     if (pointError) return invalid(pointError, 'options.appearance.points');
@@ -763,7 +791,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (next !== data || replayed) pinned = undefined;
     if (replayed) { active = undefined; selection = []; }
     if (frame?.ganttTasks !== owned.ganttTasks) ganttTaskLabels = owned.ganttTasks ? new Map(owned.ganttTasks.map(task => [task.id, task.label])) : undefined;
-    data = next; baseOptions = checked.value; options = o; hidden = Object.freeze([...h]); frame = owned; lastGeometry = geometry; revision++;
+    data = next; baseOptions = applied; options = o; hidden = Object.freeze([...h]); frame = owned; lastGeometry = geometry; revision++;
     inset = plotBounds(frame, options);
     seriesDescriptions = new Map(options.accessibility?.seriesDescriptions?.map(entry => [entry.id, entry.description]));
     pointDescriptions = new Map(options.accessibility?.pointDescriptions?.map(entry => [pointKey(entry.id), entry.description]));
@@ -833,7 +861,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   pruneAutomaticLabels();
   motion.apply(options, true);
   try { channel = mount.synchronization?.join(value => { if (destroyed) return; const o = value ? observationForKey(pointKey(value.id)) ?? observationsBySyncKey.get(value.key) : undefined; active = o?.id; overlay(); showDetail(); }); }
-  catch { destroyed=true;domContent?.destroy();motion.destroy();root.remove();return invalid('INVALID_SYNCHRONIZATION'); }
+  catch { destroyed=true;domContent?.destroy();ganttEditor?.destroy();motion.destroy();root.remove();return invalid('INVALID_SYNCHRONIZATION'); }
   function proposeViewport(value: PlanViewportValue, validate: boolean): ChartResult<PlanViewportValue> {
     if (destroyed || !options.viewport || !frame.viewport) return invalid(destroyed ? 'DESTROYED' : 'VIEWPORT_UNAVAILABLE');
     const viewport = { ...options.viewport, value };
@@ -1256,6 +1284,6 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     exportCsv: settings => destroyed ? invalid('DESTROYED') : exportChartCsv(data, settings),
     exportPng,
     exportPdf,
-    destroy() { if (destroyed) return; destroyed = true;domContent?.destroy();domContent=undefined;content=undefined;contentReference=undefined;contentErrors.clear();tablePage = undefined; focusLayer = undefined; focusFrame = undefined; focusDetail = undefined; intervalFocus = undefined; focusBySeries.clear(); renderedPaths.clear(); gestures?.destroy(); motion.destroy(); channel?.leave(); exports.forEach(controller => controller.abort()); exports.clear(); observer.disconnect(); if (raf) win.cancelAnimationFrame(raf); if (scrollFrame) win.cancelAnimationFrame(scrollFrame); if (ganttScrollFrame) win.cancelAnimationFrame(ganttScrollFrame); removeListeners(); win.removeEventListener('scroll', scrollDetail); win.removeEventListener('resize', scrollDetail); clearInteractionIndices(); regionHit = undefined; seriesRanks = new Uint32Array(0); navigationGroups = [];root.remove();for(const element of [drawing,rowScroll,legend,detail,table,plotRegion,chartArea,root])element.replaceChildren();mount=Object.freeze({instanceId:id}); },
+    destroy() { if (destroyed) return; destroyed = true;domContent?.destroy();domContent=undefined;content=undefined;contentReference=undefined;contentErrors.clear();tablePage = undefined; focusLayer = undefined; focusFrame = undefined; focusDetail = undefined; intervalFocus = undefined; focusBySeries.clear(); renderedPaths.clear(); gestures?.destroy(); ganttEditor?.destroy(); ganttEditor = undefined; motion.destroy(); channel?.leave(); exports.forEach(controller => controller.abort()); exports.clear(); observer.disconnect(); if (raf) win.cancelAnimationFrame(raf); if (scrollFrame) win.cancelAnimationFrame(scrollFrame); if (ganttScrollFrame) win.cancelAnimationFrame(ganttScrollFrame); removeListeners(); win.removeEventListener('scroll', scrollDetail); win.removeEventListener('resize', scrollDetail); clearInteractionIndices(); regionHit = undefined; seriesRanks = new Uint32Array(0); navigationGroups = [];root.remove();for(const element of [drawing,rowScroll,legend,detail,table,plotRegion,chartArea,root])element.replaceChildren();mount=Object.freeze({instanceId:id}); },
   } };
 }

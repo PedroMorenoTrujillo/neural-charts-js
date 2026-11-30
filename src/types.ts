@@ -150,6 +150,26 @@ export interface ChartGanttOptions extends Omit<NonNullable<PlanOptions['gantt']
   readonly columns?: readonly ChartGanttColumn[];
   /** Display an overview and time range controls. Requires viewport.axes = 'x'. */
   readonly navigator?: ChartGanttNavigatorOptions;
+  /** Enable schedule editing for visible tasks. Requires a time-axis viewport. */
+  readonly editing?: ChartGanttEditingOptions;
+}
+
+export interface ChartGanttEditingOptions {
+  readonly move?: boolean;
+  readonly resize?: boolean;
+  readonly reassign?: boolean;
+  /** Snap relative changes to this step. Defaults to a UTC day or one numeric unit. */
+  readonly step?: number;
+  readonly minDuration?: number;
+}
+
+export interface ChartGanttTaskEdit {
+  readonly taskId: string;
+  readonly action: 'move' | 'resize-start' | 'resize-end' | 'reassign';
+  readonly source: 'pointer' | 'keyboard';
+  /** Milestones have matching start and end here. */
+  readonly previous: Readonly<{start: number; end: number; resourceId?: string}>;
+  readonly next: ChartGanttTaskEdit['previous'];
 }
 
 export interface ChartGanttColumn {
@@ -221,6 +241,7 @@ export interface ChartMountOptions {
   readonly onHiddenSeriesChange?: (ids: readonly string[]) => void;
   readonly onSelectionChange?: (ids: readonly ChartPointId[]) => void;
   readonly onViewportChange?: (value: PlanViewportValue) => void;
+  readonly onGanttTaskEdit?: (event: ChartGanttTaskEdit) => void;
   readonly onDiagnostic?: (diagnostic: ChartDiagnostic) => void;
   readonly synchronization?: import('./synchronization.js').ChartSynchronization;
 }

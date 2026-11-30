@@ -141,6 +141,19 @@ const ganttNavigatorStyles = `
   font-size: .75rem;
 }
 [data-gantt-navigator] .nc-range-ruler span:last-child { text-align: right }
+[data-nc-web] [data-gantt-edit],
+[data-nc-web] [data-gantt-edit] rect { touch-action: none; user-select: none; -webkit-user-select: none }
+[data-nc-web] [data-gantt-edit="move"] { cursor: grab }
+[data-nc-web] [data-gantt-edit^="resize"] { cursor: ew-resize }
+[data-nc-web] [data-gantt-edit-controls="vertical"] [data-gantt-edit^="resize"] { cursor: ns-resize }
+[data-nc-web] [data-gantt-edit-grip] {
+  fill: white; stroke: var(--nc-focus, #2563eb); stroke-width: 1.5; pointer-events: none;
+}
+[data-nc-web] [data-gantt-edit]:focus-visible [data-gantt-edit-grip] { stroke-width: 3 }
+[data-nc-web] [data-gantt-edit-preview] {
+  fill: var(--nc-focus, #2563eb); fill-opacity: .22; stroke: var(--nc-focus, #2563eb);
+  stroke-width: 2; stroke-dasharray: 4 3;
+}
 @media (forced-colors: active) {
   [data-gantt-navigator] { --nc-range-accent: Highlight; --nc-range-border: GrayText; --nc-range-muted: CanvasText }
   [data-gantt-navigator] .nc-range-rail input::-webkit-slider-thumb { forced-color-adjust: none }
