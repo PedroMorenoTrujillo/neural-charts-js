@@ -47,7 +47,7 @@ test('heatmap interpolation extends paint without adding observations or filling
   const original = renderChartSvg(heatmap, {layout: options.layout}, settings);
   assert.equal(smooth.status, 'ok');
   assert.equal(original.status, 'ok');
-  assert.match(smooth.value, /<g data-heatmap-interpolation="bilinear" aria-hidden="true" pointer-events="none" clip-path="url\(#smooth-heatmap-heatmap-cells\)"/);
+  assert.match(smooth.value, /<g data-heatmap-interpolation="bilinear" aria-hidden="true" pointer-events="none" clip-path="url\(#smooth-heatmap-heatmap-cells\)" shape-rendering="crispEdges"/);
   assert.match(smooth.value, /<mask id="smooth-heatmap-heatmap-blend"/);
   assert.match(smooth.value, /<g opacity="0.7"><polygon/);
   assert.equal((smooth.value.match(/<polygon/g) ?? []).length, 5);
