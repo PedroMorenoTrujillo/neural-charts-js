@@ -57,6 +57,8 @@ const translations = {
   intervalEnd: ["End","Fin"],
   duration: ["Duration","Duración"],
   selfDuration: ["Self duration","Duración propia"],
+  milestone: ["Milestone","Hito"],
+  predecessors: ["Depends on","Depende de"],
   completed: ["Completed","Completado"],
   target: ["Target","Objetivo"],
   median: ["Median","Mediana"],

@@ -10,12 +10,12 @@ import { textColorOnSurface } from '../dist/text-contrast.js';
 import { validateOptions } from '../dist/planning.js';
 
 test('download menu accepts an ordered subset of unique formats', () => {
-  const formats = Object.freeze(['svg', 'csv']);
+  const formats = Object.freeze(['svg', 'pdf', 'csv']);
   assert.deepEqual(validateOptions({downloadMenu:formats}).value.downloadMenu, formats);
   assert.equal(validateOptions({downloadMenu:[ChartDownloadFormat.Svg],downloadMenuPosition:ChartDownloadMenuPosition.Top}).status, 'ok');
   assert.equal(validateOptions({downloadMenuPosition:'inside'}).diagnostic.reason, 'INVALID_DOWNLOAD_MENU_POSITION');
   assert.equal(validateOptions({downloadMenu:[]}).status, 'ok');
-  for (const downloadMenu of ['png', ['pdf'], ['svg', 'svg'], ['csv', 'png', 'svg', 'csv']]) {
+  for (const downloadMenu of ['png', ['jpeg'], ['svg', 'svg'], ['csv', 'png', 'svg', 'csv']]) {
     const result = validateOptions({downloadMenu});
     assert.equal(result.status, 'invalid');
     assert.equal(result.diagnostic.reason, 'INVALID_DOWNLOAD_MENU');
@@ -81,7 +81,7 @@ test('display rounding removes floating noise without changing original observat
 });
 
 test('Native and financial recipes plan through the public Core contract without mutation', () => {
-  assert.equal(nativeCatalog.length, 319); assert.equal(catalog.length, 604); assert.equal(chartTypes.length, 117);
+  assert.equal(nativeCatalog.length, 319); assert.equal(catalog.length, 604); assert.equal(chartTypes.length, 118);
   assert.equal(new Set(catalog.map(item => item.family + '/' + item.id)).size, 604);
   for (const item of catalog) {
     const before = JSON.stringify(item);

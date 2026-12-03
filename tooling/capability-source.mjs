@@ -1,8 +1,9 @@
 /** Keep compact render-time capabilities and the public catalogue in sync. */
 export function capabilitySource(capabilities, financialFamilies = []) {
   const groups = new Map();
+  const supported = {...capabilities, gantt: capabilities.gantt ?? {axes: "cartesian", viewport: "x", measured: true}};
   const finance = new Set(financialFamilies);
-  const families = Object.entries(capabilities).filter(([family]) => !finance.has(family)).map(([family, capability]) => {
+  const families = Object.entries(supported).filter(([family]) => !finance.has(family)).map(([family, capability]) => {
     const key = JSON.stringify(capability);
     if (!groups.has(key)) groups.set(key, groups.size);
     return [family, groups.get(key)];

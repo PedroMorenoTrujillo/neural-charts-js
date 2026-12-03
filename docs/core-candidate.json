@@ -1,7 +1,9 @@
 {
-  "version": "0.1.5",
-  "archive": "vendor/neural-charts-core-0.1.5-19f95de32acd.tgz",
-  "sha256": "19f95de32acdf145960e33bce56037c4d7f77cd83cc9bc0dfb095f4e7a8aac57",
-  "published": false,
-  "validated": "Isolated dense numeric point validation."
+  "version": "0.1.7",
+  "archive": "vendor/neural-charts-core-0.1.7-23b4567d8dcb.tgz",
+  "sha256": "23b4567d8dcbe6df880e0faa59ead0e79c6dd11506e019fdaddd17b4498dc434",
+  "integrity": "sha512-NnMAPpCGLWXUfJL0cEsXzkUcgDc760BspT+bziKDd/YdG21ybExodeFXuRVktiz7DDgmV6NyHPyQ3C+5tELiNQ==",
+  "tarball": "https://registry.npmjs.org/@neural-charts/core/-/core-0.1.7.tgz",
+  "published": true,
+  "ownerHead": "f5e8ce7c82fde7738e10bdfdc7e7c7e7b7c3842f"
 }
