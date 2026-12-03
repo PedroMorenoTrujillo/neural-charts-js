@@ -1,4 +1,4 @@
-import type { PlanFrame } from '@neural-charts/core';
+import type { PlanBar, PlanFrame } from '@neural-charts/core';
 import type { ChartOptions } from './types.js';
 
 // MediaQueryList.matches stays live; share one query per Window without a listener.
@@ -7,32 +7,92 @@ function prefersReducedMotion(window:Window):boolean{
   let query=motionPreferences.get(window);if(!query){query=window.matchMedia('(prefers-reduced-motion: reduce)');motionPreferences.set(window,query);}return query.matches;
 }
 
-/** Owns at most one Web Animation. No timers, DOM copies or geometry interpolation. */
+function barKey(seriesId: string, pointId: string): string {
+  return JSON.stringify([seriesId, pointId]);
+}
+
+function trackedBars(frame: PlanFrame | undefined): Map<string, PlanBar> | undefined {
+  if (frame?.family !== 'bar' || frame.observations.length > 128) return;
+  const result = new Map<string, PlanBar>();
+  for (const series of frame.series) for (const bar of series.bars ?? []) {
+    if (bar.pointId !== undefined) result.set(barKey(series.id, bar.pointId), bar);
+  }
+  return result;
+}
+
+/** Owns chart animations and bounded, opt-in interpolation for horizontal bars. */
 export function chartMotion(window: Window, target: HTMLElement, getFrame: () => PlanFrame) {
-  let current: Animation | undefined, initialized = false, disposed = false;
-  const cancel = () => { current?.cancel(); current = undefined; };
+  const current = new Set<Animation>();
+  let initialized = false, disposed = false;
+  let previousBars: Map<string, PlanBar> | undefined;
+  const cancel = () => { for (const animation of current) animation.cancel(); current.clear(); };
   return {
-    apply(options: ChartOptions, changed: boolean, previousGanttRange?: readonly [number, number]): void {
+    apply(options: ChartOptions, changed: boolean, previousGanttRange?: readonly [number, number], replay = false): void {
       cancel(); const initial = !initialized; initialized = true;
+      const oldBars = previousBars;
+      previousBars = trackedBars(options.animation?.interpolateBars && options.animation.enabled ? getFrame() : undefined);
       if (disposed || !changed || !options.animation?.enabled || prefersReducedMotion(window) || typeof target.animate !== 'function') return;
       const duration = options.animation.duration ?? (previousGanttRange ? 320 : initial ? 240 : 160);
       if (!duration) return;
       const frame = getFrame();
-      const ganttRange = previousGanttRange && frame.viewport?.displayed.x;
-      if (previousGanttRange && ganttRange) {
-        const svg = target.querySelector('svg');
-        if (!svg) return;
-        const direction = Math.sign(ganttRange[0] - previousGanttRange[0] + ganttRange[1] - previousGanttRange[1]);
-        const offset = direction * (frame.viewport?.reversed.x ? -6 : 6);
-        const translation = frame.ganttRows?.orientation === 'vertical' ? `0px ${offset}px` : `${offset}px 0px`;
-        animate(svg, [{opacity: .56, translate: translation}, {opacity: 1, translate: '0px 0px'}], duration);
-        return;
-      }
       const marks = target.querySelector<SVGGElement>('[data-layer="marks"]');
       if (!marks || !frame.observations.length) return;
       const geometry = marks.querySelector<SVGGElement>('[data-layer="geometry"]') ?? marks;
+      if (frame.family === 'gantt' && frame.observations.length > 512) return;
+      const ganttRange = previousGanttRange && frame.viewport?.displayed.x;
+      if (previousGanttRange && ganttRange) {
+        const plot = frame.viewport?.plot;
+        const previousSpan = previousGanttRange[1] - previousGanttRange[0];
+        const nextSpan = ganttRange[1] - ganttRange[0];
+        const overlap = Math.min(previousGanttRange[1], ganttRange[1]) - Math.max(previousGanttRange[0], ganttRange[0]);
+        if (!plot || overlap <= 0) {
+          animate(geometry, [{opacity: .9}, {opacity: 1}], duration);
+          return;
+        }
+        const vertical = frame.ganttRows?.orientation === 'vertical';
+        const reversed = frame.viewport?.reversed.x === true;
+        const width = vertical ? plot.height : plot.width;
+        if (previousSpan === nextSpan) {
+          const direction = reversed ? -1 : 1;
+          const delta = direction * (ganttRange[0] - previousGanttRange[0]) / previousSpan * width;
+          const offset = Math.max(-28, Math.min(28, delta));
+          const translation = vertical ? `0px ${offset}px` : `${offset}px 0px`;
+          animate(geometry, [{translate: translation}, {translate: '0px 0px'}], duration);
+        } else {
+          const fraction = ganttRange[0] === previousGanttRange[0] ? 0 : ganttRange[1] === previousGanttRange[1] ? 1 : .5;
+          const pivot = (vertical ? plot.y : plot.x) + width * (reversed ? 1 - fraction : fraction);
+          const scale = Math.max(.94, Math.min(1.06, nextSpan / previousSpan));
+          const origin = vertical ? `0px ${pivot}px` : `${pivot}px 0px`;
+          animate(geometry, [
+            {transformOrigin: origin, transform: vertical ? `scaleY(${scale})` : `scaleX(${scale})`},
+            {transformOrigin: origin, transform: 'scale(1)'},
+          ], duration);
+        }
+        return;
+      }
       let keyframes: Keyframe[];
-      if (frame.family === 'bar' || frame.family === 'column') {
+      if (frame.family === 'gantt') {
+        const vertical = frame.ganttRows?.orientation === 'vertical';
+        const reversed = frame.viewport?.reversed.x === true;
+        const start = vertical ? reversed ? 'inset(100% 0 0)' : 'inset(0 0 100%)'
+          : reversed ? 'inset(0 0 0 100%)' : 'inset(0 100% 0 0)';
+        keyframes = initial || replay ? [{clipPath: start}, {clipPath: 'inset(0)'}] : [{opacity: .9}, {opacity: 1}];
+      } else if (frame.family === 'bar' || frame.family === 'column') {
+        if (oldBars && previousBars && !replay) {
+          for (const node of geometry.querySelectorAll<SVGRectElement>('rect[data-observation]')) {
+            const point = frame.observations[Number(node.getAttribute('data-observation'))];
+            if (!point) continue;
+            const key = barKey(point.id.seriesId, point.id.pointId);
+            const prior = oldBars.get(key), next = previousBars.get(key);
+            if (!prior || !next || !next.width) continue;
+            if (prior.x === next.x && prior.y === next.y && prior.width === next.width) continue;
+            animate(node, [
+              {transformBox: 'fill-box', transformOrigin: '0 0', transform: `translate(${prior.x - next.x}px, ${prior.y - next.y}px) scaleX(${prior.width / next.width})`},
+              {transformBox: 'fill-box', transformOrigin: '0 0', transform: 'none'},
+            ], duration);
+          }
+          return;
+        }
         const horizontal = frame.family === 'bar';
         const zero = horizontal ? frame.labels.find(tick => tick.value === 0)?.x : frame.grid.find(tick => tick.value === 0)?.y;
         const bounds = geometry.getBBox();
@@ -52,12 +112,12 @@ export function chartMotion(window: Window, target: HTMLElement, getFrame: () =>
       animate(geometry, keyframes, duration);
     },
     cancel,
-    destroy(): void { disposed = true; cancel(); },
+    destroy(): void { disposed = true; previousBars = undefined; cancel(); },
   };
 
   function animate(node: Element, keyframes: Keyframe[], duration: number): void {
     const animation = node.animate(keyframes, { duration, easing: 'linear' });
-    current = animation;
-    animation.onfinish = () => { if (current === animation) current = undefined; animation.cancel(); };
+    current.add(animation);
+    animation.onfinish = () => { current.delete(animation); animation.cancel(); };
   }
 }

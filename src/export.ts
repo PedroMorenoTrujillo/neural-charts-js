@@ -13,8 +13,12 @@ import {hexPaint} from './text-contrast.js';
 export interface SvgRenderOptions extends SvgExportOptions { readonly instanceId: string; readonly ports?: ChartPlanningPorts; }
 export interface CsvExportOptions { readonly delimiter?: ',' | ';'; readonly bom?: boolean; }
 export interface PngExportOptions extends SvgExportOptions { readonly width?: number; readonly height?: number; readonly pixelRatio?: number; readonly background?: string; readonly signal?: AbortSignal; }
-/** Settings for the single-page, rasterized chart PDF. */
-export type PdfExportOptions = PngExportOptions;
+export interface PdfExportOptions extends PngExportOptions {
+  /** Export the visible view or paginate all Gantt rows at the full time extent. */
+  readonly scope?: 'view' | 'schedule';
+  /** Reject larger schedule exports before rasterizing. Defaults to 200 pages. */
+  readonly maxPages?: number;
+}
 
 /** Pure SVG serialization, suitable for a Node/server import. Text layout is an explicit port. */
 export function renderChartSvg(data: ChartData, options: ChartOptions, settings: SvgRenderOptions): ChartResult<string> {
@@ -48,7 +52,7 @@ export function exportChartCsv(data: ChartData, options: CsvExportOptions = {}):
 }
 
 /** Canvas is used only as an export rasterizer; interactive charts remain SVG. */
-const exportElements = /* @__PURE__ */ new Set(['svg', 'g', 'title', 'desc', 'defs', 'clipPath', 'path', 'rect', 'circle', 'polygon', 'text', 'tspan', 'linearGradient', 'stop', 'pattern']);
+const exportElements = /* @__PURE__ */ new Set(['svg', 'g', 'title', 'desc', 'defs', 'clipPath', 'path', 'rect', 'circle', 'polygon', 'text', 'tspan', 'linearGradient', 'stop', 'pattern', 'mask']);
 export function rasterizeChartSvg(svg: string, document: Document, settings: PngExportOptions = {}): Promise<Blob> {
   return rasterize(svg, document, settings, 'png', image => image);
 }

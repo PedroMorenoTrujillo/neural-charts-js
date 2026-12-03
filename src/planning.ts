@@ -7,6 +7,7 @@ import { allLayoutKeys, layoutKeysFor, translatedLayoutKeysFor } from './layout.
 import { planDefaultChart } from './default-planner.js';
 import {numberFormatter, dateFormatter} from './format.js';
 import {resolveResponsive} from './responsive.js';
+import {ganttTimelineUnits} from './gantt-timeline.js';
 
 import {pointStyleError} from './series-style.js';
 import {hexPaint} from './text-contrast.js';
@@ -36,7 +37,9 @@ const presentationCheckedData = new WeakSet<object>();
 export function snapshot<T>(input: T, allowUndefined = false, previous?: T): T {
   const active = new Set<object>(); let count = 0;
   const isGantt = input !== null && typeof input === 'object' && Object.getOwnPropertyDescriptor(input, 'type')?.value === 'gantt';
-  const limit = allowUndefined ? 2000000 : isGantt ? 1200000 : 250000;
+  const hasGanttOptions = input !== null && typeof input === 'object' &&
+    Object.getOwnPropertyDescriptor(input, 'gantt')?.value !== undefined;
+  const limit = allowUndefined ? 2000000 : hasGanttOptions ? 1500000 : isGantt ? 1200000 : 250000;
   let lastDetached=true, lastSimplePoint=false;
   const owned = allowUndefined ? ownedFrames : ownedInputs;
   function copy(value: unknown, depth: number, prior?: unknown, priorDetached=false,priorOwned=false,priorSimplePoint=false): unknown {
@@ -261,10 +264,35 @@ function validateNumberFormat(value: unknown, partial: boolean, locale?: ChartOp
 const toolbarActions = Object.values(ChartToolbarAction);
 const toolbarPositions = Object.values(ChartDownloadMenuPosition);
 const downloadFormats = Object.values(ChartDownloadFormat);
+const ganttEditFlags = ['move', 'resize', 'resizeStart', 'resizeEnd', 'reassign'] as const;
+const ganttEditRules = [...ganttEditFlags, 'step', 'minDuration', 'minStart', 'maxEnd'];
+
+function validateGanttEditRules(rule: Record<string, unknown>): void {
+  const {step, minDuration, minStart, maxEnd} = rule;
+  for (const key of ganttEditFlags) {
+    if (rule[key] !== undefined && typeof rule[key] !== 'boolean') throw Error('INVALID_GANTT_EDITING');
+  }
+  if ([step, minDuration, minStart, maxEnd].some(value => value !== undefined && !Number.isFinite(value)) ||
+      typeof step === 'number' && step <= 0 ||
+      typeof minDuration === 'number' && minDuration < 0 ||
+      typeof minStart === 'number' && typeof maxEnd === 'number' && minStart > maxEnd) throw Error('INVALID_GANTT_EDITING');
+}
 
 function validateOrderedChoices<T>(value: readonly T[], choices: readonly T[], reason: string): void {
   const entries = boundedList(value, choices.length, reason);
   if (entries.some(entry => !choices.includes(entry)) || new Set(entries).size !== entries.length) throw Error(reason);
+}
+
+function validateDateFields(date: Record<string, unknown>): void {
+  for (const key of ['year', 'day', 'hour', 'minute', 'second']) checkLegacyChoice(date[key], ['numeric', '2-digit'], 'INVALID_DATE_FIELD');
+  checkLegacyChoice(date.month, ['numeric', '2-digit', 'short', 'long', 'narrow'], 'INVALID_DATE_FIELD');
+  checkLegacyChoice(date.weekday, ['short', 'long', 'narrow'], 'INVALID_DATE_FIELD');
+  checkLegacyChoice(date.hourCycle, ['h11', 'h12', 'h23', 'h24'], 'INVALID_HOUR_CYCLE');
+}
+
+function validateGanttTableText(value: unknown): void {
+  if (value === undefined) return;
+  validateTextStyle(value);
 }
 
 export function validateOptions(options: ChartOptions, partialNumberFormats=false): ChartResult<ChartOptions> {
@@ -272,18 +300,107 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
     const o = snapshot(options), r = object(o, ['title', 'description', 'unit', 'theme', 'direction', 'width', 'height', 'layout', 'appearance', 'axes', 'legend', 'tooltip', 'viewport', 'hiddenSeriesIds', 'selectedPoints', 'references', 'colorAxis', 'locale', 'themeTokens', 'animation', 'capacity', 'scales', 'hierarchy', 'gantt', 'referenceBands', 'referenceBandStyles', 'referenceLabels', 'referenceStyles', 'annotations', 'responsive', 'accessibility', 'formatting', 'downloadMenu', 'downloadMenuPosition', 'toolbar']);
     if (Object.values(r).some(v => v === null)) throw Error('NULL_OPTION');
     if (o.gantt !== undefined) {
-      checkOwnedRanges(object(o.gantt, ['rowHeight', 'groupBy', 'orientation', 'connectors', 'columns', 'navigator', 'editing']), ['rowHeight'], 16, 96);
+      const ganttOptions = object(o.gantt, ['rowHeight', 'barHeightRatio', 'barCornerRadius', 'groupBy', 'orientation', 'connectors', 'columns', 'tableStyle', 'navigator', 'timeline', 'editing', 'labels', 'taskStyles', 'rowBands', 'pdfScope']);
+      checkOwnedRanges(ganttOptions, ['rowHeight'], 16, 96);
+      if (o.gantt.barHeightRatio !== 'auto') checkOwnedRanges(ganttOptions, ['barHeightRatio'], .1, 1);
+      checkOwnedRanges(ganttOptions, ['barCornerRadius'], 0, 48);
       checkOption(o.gantt.groupBy, ['task', 'resource'], 'INVALID_GANTT_GROUPING');
       checkOption(o.gantt.orientation, ['horizontal', 'vertical'], 'INVALID_GANTT_ORIENTATION');
-      if (o.gantt.editing !== undefined) {
-        const edit = object(o.gantt.editing, ['move', 'resize', 'reassign', 'step', 'minDuration']);
-        if (o.viewport?.axes !== 'x') throw Error('GANTT_EDITING_REQUIRES_TIME_VIEWPORT');
-        for (const key of ['move', 'resize', 'reassign']) {
-          if (edit[key] !== undefined && typeof edit[key] !== 'boolean') throw Error('INVALID_GANTT_EDITING');
+      checkOption(o.gantt.pdfScope, ['view', 'schedule'], 'INVALID_GANTT_PDF_SCOPE');
+      if (o.gantt.tableStyle !== undefined) {
+        const style = o.gantt.tableStyle;
+        object(style, ['headerBackground', 'rowBackground', 'alternateRowBackground', 'headerText', 'cellText', 'rows']);
+        checkPaint(style.headerBackground);
+        checkPaint(style.rowBackground);
+        checkPaint(style.alternateRowBackground);
+        validateGanttTableText(style.headerText);
+        validateGanttTableText(style.cellText);
+        if (style.rows !== undefined) {
+          const ids = new Set<string>();
+          for (const row of boundedList(style.rows, 100000, 'INVALID_GANTT_TABLE_STYLE')) {
+            object(row, ['rowId', 'background', 'text']);
+            if (typeof row.rowId !== 'string' || !row.rowId.trim() || ids.has(row.rowId)) throw Error('INVALID_GANTT_TABLE_STYLE');
+            ids.add(row.rowId);
+            checkPaint(row.background);
+            validateGanttTableText(row.text);
+          }
         }
-        if (o.gantt.editing.step !== undefined && (!(o.gantt.editing.step > 0) || !Number.isFinite(o.gantt.editing.step)) ||
-            o.gantt.editing.minDuration !== undefined && (!(o.gantt.editing.minDuration >= 0) || !Number.isFinite(o.gantt.editing.minDuration))) {
-          throw Error('INVALID_GANTT_EDITING');
+      }
+      if (o.gantt.timeline !== undefined) {
+        const timeline = o.gantt.timeline;
+        object(timeline, ['levels', 'timeZone']);
+        if (o.viewport?.axes !== 'x') throw Error('GANTT_TIMELINE_REQUIRES_X_VIEWPORT');
+        checkTextLength(timeline.timeZone, 128, 'INVALID_GANTT_TIMELINE_TIME_ZONE');
+        if (timeline.timeZone !== undefined) {
+          try { dateFormatter({formatting: {date: {timeZone: timeline.timeZone}}})(0); }
+          catch { throw Error('INVALID_GANTT_TIMELINE_TIME_ZONE'); }
+        }
+        if (timeline.levels !== undefined) {
+          const levels = boundedList(timeline.levels, 3, 'INVALID_GANTT_TIMELINE_LEVELS');
+          if (!levels.length) throw Error('INVALID_GANTT_TIMELINE_LEVELS');
+          let previous = -1;
+          for (const level of levels) {
+            object(level, ['unit', 'format']);
+            const order = ganttTimelineUnits.indexOf(level.unit);
+            if (order <= previous) throw Error('INVALID_GANTT_TIMELINE_LEVELS');
+            previous = order;
+            if (level.format !== undefined) validateDateFields(object(level.format, ['year', 'month', 'day', 'hour', 'minute', 'second', 'weekday', 'hourCycle']));
+          }
+        }
+      }
+      if (o.gantt.labels !== undefined) {
+        const seen = new Set<string>();
+        for (const label of boundedList(o.gantt.labels, 100000, 'INVALID_GANTT_LABEL')) {
+          object(label, ['taskId', 'text', 'symbol', 'placement']);
+          if (typeof label.taskId !== 'string' || !label.taskId.trim() || seen.has(label.taskId) ||
+              label.text !== undefined && (typeof label.text !== 'string' || label.text.length > 256)) throw Error('INVALID_GANTT_LABEL');
+          checkOption(label.symbol, ['circle', 'diamond', 'check', 'flag'], 'INVALID_GANTT_LABEL');
+          checkOption(label.placement, ['above', 'inside'], 'INVALID_GANTT_LABEL');
+          seen.add(label.taskId);
+        }
+      }
+      if (o.gantt.taskStyles !== undefined) {
+        const ids = new Set<string>();
+        for (const style of boundedList(o.gantt.taskStyles, 100000, 'INVALID_GANTT_TASK_STYLE')) {
+          object(style, ['taskId', 'color', 'pattern']);
+          if (typeof style.taskId !== 'string' || !style.taskId.trim() || ids.has(style.taskId)) throw Error('INVALID_GANTT_TASK_STYLE');
+          ids.add(style.taskId);
+          checkPaint(style.color);
+          checkOption(style.pattern, ['none', 'diagonal', 'dots', 'crosshatch'], 'INVALID_PATTERN');
+        }
+      }
+      if (o.gantt.rowBands !== undefined) {
+        const ids = new Set<string>();
+        const bands = boundedList(o.gantt.rowBands, 10000, 'INVALID_GANTT_ROW_BAND');
+        if (bands.length && o.viewport?.axes !== 'x') throw Error('GANTT_ROW_BANDS_REQUIRE_TIME_VIEWPORT');
+        for (const band of bands) {
+          object(band, ['id', 'rowId', 'from', 'to', 'label', 'color', 'pattern', 'placement']);
+          checkOption(band.placement, ['below', 'above'], 'INVALID_GANTT_ROW_BAND');
+          if (typeof band.id !== 'string' || !band.id.trim() || ids.has(band.id) ||
+              typeof band.rowId !== 'string' || !band.rowId.trim() ||
+              !Number.isFinite(band.from) || !Number.isFinite(band.to) || band.from >= band.to) throw Error('INVALID_GANTT_ROW_BAND');
+          ids.add(band.id);
+          checkTextLength(band.label, 256, 'INVALID_GANTT_ROW_BAND');
+          checkPaint(band.color);
+          checkOption(band.pattern, ['none', 'diagonal', 'dots', 'crosshatch'], 'INVALID_PATTERN');
+        }
+      }
+      if (o.gantt.editing !== undefined) {
+        const edit = object(o.gantt.editing, [...ganttEditRules, 'tasks', 'dragThreshold', 'livePreview']);
+        if (o.viewport?.axes !== 'x') throw Error('GANTT_EDITING_REQUIRES_TIME_VIEWPORT');
+        validateGanttEditRules(edit);
+        const {dragThreshold, livePreview, tasks} = o.gantt.editing;
+        if (dragThreshold !== undefined && (!Number.isFinite(dragThreshold) || dragThreshold < 0) ||
+            livePreview !== undefined && typeof livePreview !== 'boolean') throw Error('INVALID_GANTT_EDITING');
+        const seen = new Set<string>();
+        for (const rule of boundedList(tasks === undefined ? [] : tasks, 100000, 'INVALID_GANTT_EDITING')) {
+          validateGanttEditRules(object(rule, [...ganttEditRules, 'taskId', 'group']));
+          if (typeof rule.taskId !== 'string' || !rule.taskId.trim() || seen.has(rule.taskId) ||
+              rule.group !== undefined && (typeof rule.group !== 'string' || !rule.group.trim())) throw Error('INVALID_GANTT_EDITING');
+          const min = rule.minStart ?? o.gantt.editing.minStart;
+          const max = rule.maxEnd ?? o.gantt.editing.maxEnd;
+          if (min !== undefined && max !== undefined && min > max) throw Error('INVALID_GANTT_EDITING');
+          seen.add(rule.taskId);
         }
       }
       if (o.gantt.navigator !== undefined) {
@@ -308,11 +425,26 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
       if (o.gantt.columns !== undefined) {
         if (o.gantt.orientation === 'vertical') throw Error('GANTT_COLUMNS_REQUIRE_HORIZONTAL_TIME');
         for (const column of boundedList(o.gantt.columns, 8, 'INVALID_GANTT_COLUMNS')) {
-          const entry = object(column, ['field', 'heading', 'width']);
+          const entry = object(column);
           if (typeof entry.heading !== 'string' || !entry.heading.trim() || entry.heading.length > 80 ||
               typeof entry.field !== 'string') throw Error('INVALID_GANTT_COLUMN');
-          checkOption(entry.field, ['label', 'start', 'end', 'completed', 'resource'], 'INVALID_GANTT_COLUMN');
+          checkOption(entry.field, ['label', 'start', 'end', 'completed', 'resource', 'custom'], 'INVALID_GANTT_COLUMN');
           checkOwnedRanges(entry, ['width'], 56, 240);
+          if (column.field === 'custom') {
+            object(column, ['field', 'heading', 'width', 'format', 'values']);
+            checkOption(column.format, ['text', 'number', 'percent', 'date'], 'INVALID_GANTT_COLUMN_FORMAT');
+            const seen = new Set<string>();
+            for (const cell of boundedList(column.values, 100000, 'INVALID_GANTT_COLUMN_VALUES')) {
+              object(cell, ['rowId', 'value']);
+              const {rowId, value} = cell;
+              if (typeof rowId !== 'string' || !rowId.trim() || seen.has(rowId) || value !== null &&
+                  !(typeof value === 'string' && value.length <= 256 || typeof value === 'number' && Number.isFinite(value)))
+                throw Error('INVALID_GANTT_COLUMN_VALUES');
+              if (value !== null && column.format && column.format !== 'text' && (typeof value !== 'number' ||
+                  column.format === 'date' && Math.abs(value) > 8.64e15)) throw Error('INVALID_GANTT_COLUMN_FORMAT');
+              seen.add(rowId);
+            }
+          } else object(column, ['field', 'heading', 'width']);
         }
       }
     }
@@ -339,10 +471,7 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
       if (hasOwn(f, 'date')) {
         const d = object(f.date, ['timeZone', 'year', 'month', 'day', 'hour', 'minute', 'second', 'weekday', 'hourCycle']);
         checkTextLength(d.timeZone, 128, 'INVALID_TIME_ZONE');
-        for (const key of ['year', 'day', 'hour', 'minute', 'second']) checkLegacyChoice(d[key], ['numeric', '2-digit'], 'INVALID_DATE_FIELD');
-        checkLegacyChoice(d.month, ['numeric', '2-digit', 'short', 'long', 'narrow'], 'INVALID_DATE_FIELD');
-        checkLegacyChoice(d.weekday, ['short', 'long', 'narrow'], 'INVALID_DATE_FIELD');
-        checkLegacyChoice(d.hourCycle, ['h11', 'h12', 'h23', 'h24'], 'INVALID_HOUR_CYCLE');
+        validateDateFields(d);
         dateFormatter(o)(0);
       }
       if (hasOwn(f, 'number')) validateNumberFormat(f.number, partialNumberFormats, o.locale, o.formatting?.locale);
@@ -381,7 +510,8 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
       checkOwnedRanges(l, ['groupGap', 'barGap'], 0, 1);
       checkRange(l.maxBarWidth, 1, 10000);
     }
-    if (o.appearance) { const a = object(o.appearance, ['colors', 'series', 'points', 'bandColors', 'lineWidth', 'markers', 'markerRadius', 'dataLabels', 'stackLabels', 'centerName', 'risingColor', 'fallingColor', 'labelLimit', 'dataLabelLayout', 'titleStyle', 'descriptionStyle', 'minPlotWidth', 'waterfall']); booleans(a, ['markers', 'dataLabels', 'stackLabels']); strings(a, ['centerName']);
+    if (o.appearance) { const a = object(o.appearance, ['colors', 'series', 'points', 'bandColors', 'lineWidth', 'markers', 'markerRadius', 'dataLabels', 'stackLabels', 'centerName', 'risingColor', 'fallingColor', 'labelLimit', 'dataLabelLayout', 'titleStyle', 'descriptionStyle', 'minPlotWidth', 'waterfall', 'heatmapInterpolation', 'barCornerRadius']); booleans(a, ['markers', 'dataLabels', 'stackLabels']); strings(a, ['centerName']);
+      checkRange(a.barCornerRadius, 0, 1000);
       for (const key of ['titleStyle', 'descriptionStyle']) if (hasOwn(a, key)) validateTextStyle(a[key]);
       checkRange(a.minPlotWidth, 0, 1600);
       if (hasOwn(a, 'waterfall')) {
@@ -389,6 +519,7 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
         for (const color of Object.values(style)) validatePaint(color);
       }
       checkOption(a.dataLabelLayout, labelLayouts, 'INVALID_DATA_LABEL_LAYOUT');
+      checkOption(a.heatmapInterpolation, ['none', 'bilinear'], 'INVALID_HEATMAP_INTERPOLATION');
       if (hasOwn(a, 'points')) {
         const points = boundedList(o.appearance.points, 256, 'POINT_STYLE_LIMIT');
         const seen = new Set<string>();
@@ -423,7 +554,7 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
       for (const key of ['colors', 'bandColors']) if (hasOwn(a, key)) validatePalette(a[key]);
     }
     if (o.axes) { const a = object(o.axes, ['grid', 'x', 'y', 'secondaryY']); booleans(a, ['grid']); for (const key of ['x', 'y', 'secondaryY']) if (hasOwn(a, key)) {
-      const x = object(a[key], ['visible', 'title', 'numberFormat', 'labels', 'titleStyle']); strings(x, ['title']); booleans(x, ['visible']);
+      const x = object(a[key], ['visible', 'title', 'numberFormat', 'labels', 'titleStyle', 'accessibilityDescription', 'mirrorCategoryLabels']); strings(x, ['title', 'accessibilityDescription']); booleans(x, ['visible', 'mirrorCategoryLabels']);
       if (hasOwn(x, 'titleStyle')) validateTextStyle(x.titleStyle);
       if (hasOwn(x, 'numberFormat')) validateNumberFormat(x.numberFormat, partialNumberFormats);
       if (hasOwn(x, 'labels')) { const l = object(x.labels, ['maxLines', 'maxCharacters', 'rotation', 'layout', 'style']);
@@ -470,7 +601,7 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
         checkTextLength(z.label, 128, 'INVALID_ZOOM_LABEL');
       }
     }
-    if (o.animation) { const a = object(o.animation, ['enabled', 'duration', 'revision']); booleans(a, ['enabled']); checkRange(a.duration, 0, 2000); if (a.revision !== undefined && (!Number.isSafeInteger(a.revision) || Number(a.revision) < 0)) throw Error('INVALID_ANIMATION_REVISION'); }
+    if (o.animation) { const a = object(o.animation, ['enabled', 'duration', 'revision', 'interpolateBars']); booleans(a, ['enabled', 'interpolateBars']); checkRange(a.duration, 0, 2000); if (a.revision !== undefined && (!Number.isSafeInteger(a.revision) || Number(a.revision) < 0)) throw Error('INVALID_ANIMATION_REVISION'); }
     if (o.capacity) { const c = object(o.capacity, ['points', 'categories']); checkInteger(c.points, 1, 100000, 'INTEGER_CAPACITY_REQUIRED'); checkInteger(c.categories, 1, 10000, 'INTEGER_CAPACITY_REQUIRED'); }
     for (const key of ['risingColor', 'fallingColor'] as const) checkPaint(o.appearance?.[key]);
     checkRange(o.appearance?.labelLimit, 1, 200);
@@ -513,6 +644,15 @@ export function planWebChart(data: ChartData, options: ChartOptions, size: Reado
   return planWith(planDefaultChart, data, resolveResponsive(checked.value, checked.value.width ?? size.width), size, hidden, ports);
 }
 export function planWith(planner: ChartPlanner, data: ChartData, options: ChartOptions, size: Readonly<{ width: number; height: number }>, hidden: readonly string[] = [], ports: ChartPlanningPorts = {}, ganttFirstRow = 0): ChartResult<PlanFrame> {
+  return planFrame(planner, data, options, size, hidden, ports, ganttFirstRow, false);
+}
+
+/** Reuse the effective options already validated by the chart owner. */
+export function planWithValidatedOptions(planner: ChartPlanner, data: ChartData, options: ChartOptions, size: Readonly<{ width: number; height: number }>, hidden: readonly string[], ports: ChartPlanningPorts, ganttFirstRow: number): ChartResult<PlanFrame> {
+  return planFrame(planner, data, options, size, hidden, ports, ganttFirstRow, true);
+}
+
+function planFrame(planner: ChartPlanner, data: ChartData, options: ChartOptions, size: Readonly<{ width: number; height: number }>, hidden: readonly string[], ports: ChartPlanningPorts, ganttFirstRow: number, optionsValidated: boolean): ChartResult<PlanFrame> {
   try {
     const safe = snapshot(data);
     const record = object(safe);
@@ -541,12 +681,16 @@ export function planWith(planner: ChartPlanner, data: ChartData, options: ChartO
       check(record);
       if (detachedInputs.has(safe)) presentationCheckedData.add(safe);
     }
-    const validated = validateOptions(options); if (validated.status === 'invalid') return validated;
+    const validated = optionsValidated ? {status:'ok' as const, value:options} : validateOptions(options);
+    if (validated.status === 'invalid') return validated;
     const o = validated.value, { type, ...definition } = safe, layout = o.layout;
     if (o.gantt !== undefined && type !== 'gantt') return invalid('GANTT_OPTIONS_UNSUPPORTED_FOR_TYPE', 'options.gantt');
     if (safe.type === 'gantt' && safe.axes?.x?.type !== 'time' &&
         o.gantt?.navigator?.presets?.some(preset => preset.unit !== undefined)) {
       return invalid('GANTT_CALENDAR_PRESETS_REQUIRE_TIME_AXIS', 'options.gantt.navigator.presets');
+    }
+    if (safe.type === 'gantt' && o.gantt?.timeline && safe.axes?.x?.type !== 'time') {
+      return invalid('GANTT_TIMELINE_REQUIRES_TIME_AXIS', 'options.gantt.timeline');
     }
     if (type !== 'gantt' && (o.capacity?.points ?? 0) > 50_000) return invalid('OPTION_OUT_OF_RANGE', 'options.capacity.points');
     const pointError = pointStyleError(safe, o);
@@ -557,6 +701,12 @@ if (layout) {
     }
     if (o.colorAxis && !['heatmap', 'tilemap'].includes(type)) return invalid('COLOR_AXIS_UNSUPPORTED', 'options.colorAxis');
     if (o.appearance?.waterfall && type !== 'waterfall') return invalid('WATERFALL_STYLE_UNSUPPORTED', 'options.appearance.waterfall');
+    if (o.appearance?.heatmapInterpolation !== undefined && type !== 'heatmap') {
+      return invalid('HEATMAP_INTERPOLATION_UNSUPPORTED', 'options.appearance.heatmapInterpolation');
+    }
+    if (o.appearance?.heatmapInterpolation === 'bilinear' && o.colorAxis?.type === 'classes') {
+      return invalid('HEATMAP_INTERPOLATION_REQUIRES_CONTINUOUS_AXIS', 'options.appearance.heatmapInterpolation');
+    }
     const plan: Record<string, unknown> = definition;
     if (layout) for (const key of forwardedKeys) {
       if (hasOwn(layout, key)) plan[key] = (layout as Readonly<Record<string, unknown>>)[key];
@@ -582,11 +732,13 @@ if (layout) {
     if (type === 'fan' && o.appearance?.centerName) plan.centerName = o.appearance.centerName;
     const calculation = { ...size, hiddenSeriesIds: hidden } as { -readonly [K in keyof PlanOptions]: PlanOptions[K] };
     if (type === 'gantt') {
-      const {columns: _columns, navigator: _navigator, editing: _editing, ...gantt} = o.gantt ?? {};
+      const {columns: _columns, tableStyle: _tableStyle, barCornerRadius: _barCornerRadius, navigator: _navigator, timeline: _timeline, editing: _editing, labels: _labels,
+        taskStyles: _taskStyles, rowBands: _rowBands, pdfScope: _pdf, ...gantt} = o.gantt ?? {};
       calculation.gantt = {rowHeight: 24, ...gantt, firstRow: ganttFirstRow};
     }
     if (layout?.stacking && type !== 'windrose') calculation.stacking = layout.stacking;
     if (layout?.stackGroups) calculation.stackGroups = layout.stackGroups;
+    if (layout?.centerGap !== undefined) calculation.centerGap = layout.centerGap;
     if (layout && ['pie', 'donut', 'gauge'].includes(type)) {
       const settings = {} as { -readonly [K in keyof NonNullable<PlanOptions['circular']>]: NonNullable<PlanOptions['circular']>[K] };
       for (const key of ['startAngle', 'endAngle', 'tickCount'] as const) {

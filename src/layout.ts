@@ -4,7 +4,7 @@ import { isFinancialFamily } from './financial-family.js';
 const gaps = ['groupGap', 'barGap', 'maxBarWidth'] as const;
 /** Transport of approved presentation fields into the public Core seam, not geometry. */
 export const rootLayoutKeys = Object.freeze({
-  column: [...gaps, 'orientation'], lollipop: [...gaps, 'markerRadius'], dumbbell: [...gaps, 'markerRadius'],
+  column: [...gaps, 'orientation'], scatter: ['connectPoints'], lollipop: [...gaps, 'markerRadius'], dumbbell: [...gaps, 'markerRadius'],
   columnpyramid: [...gaps, 'markerRadius'], columnrange: gaps, arearange: gaps, areasplinerange: gaps,
   boxplot: [...gaps, 'whiskerWidth', 'capWidth'], errorbar: [...gaps, 'whiskerWidth', 'capWidth'],
   mixed: gaps, waterfall: ['groupGap', 'maxBarWidth'],
@@ -27,7 +27,7 @@ const stacking = ['stacking'];
 const angles = ['startAngle', 'endAngle'];
 /** Layout keys translated into nested planner options instead of forwarded to the spec. */
 const translatedKeys: Partial<Record<ChartType, readonly string[]>> = {
-  column: [...stacking, 'stackGroups'], area: stacking, areaspline: stacking, mixed: stacking,
+  column: [...stacking, 'stackGroups', 'centerGap'], area: stacking, areaspline: stacking, mixed: stacking,
   pie: angles, donut: angles, gauge: [...angles, 'style', 'tickCount'],
   pictorial: [...stacking, 'shape', 'gap', 'background'], contour: ['levels', 'segmentBudget'],
 };

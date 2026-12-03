@@ -1,8 +1,8 @@
 {
   "version": "0.1.7",
-  "archive": "vendor/neural-charts-core-0.1.7-c31a2cc6eb69.tgz",
-  "sha256": "c31a2cc6eb6959fddc92b2fe1a43dc7c3f41039d85532d5425c3e639b16bce21",
-  "ownerHead": "5db5571",
+  "archive": "vendor/neural-charts-core-0.1.7-f5f0b53e9ded.tgz",
+  "sha256": "f5f0b53e9ded4622877cb50c5448747b6149de615cb95f50e1693dabb3abec01",
+  "ownerHead": "776be79ecce616d953f2a79f0da25bd6da460a19",
   "published": false,
-  "validated": "Core tests and Gantt package checks passed."
+  "validated": "Local candidate with Gantt, signed horizontal stacks and ordered scatter trajectories."
 }

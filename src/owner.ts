@@ -2,8 +2,9 @@ import { transformPlanViewport, preparePlanRegionHit } from '@neural-charts/core
 import type { PlanFrame, PlanObservation, PlanViewportIntent, PlanViewportState, PlanViewportValue } from '@neural-charts/core';
 import { ChartDownloadFormat, ChartDownloadMenuPosition, ChartToolbarAction, ChartZoomPosition } from './types.js';
 import type { ChartController, ChartData, ChartOptions, ChartMountOptions, ChartPointId, ChartResult } from './types.js';
-import { graphGroupData, invalid, planWith, snapshot, validateOptions, type ChartPlanner } from './planning.js';
-import { chartSvg, hasSideLegend, plotBounds, plotSize, pathData, svgNamespace, parallelPlotWidth } from './svg.js';
+import { graphGroupData, invalid, planWith, planWithValidatedOptions, snapshot, validateOptions, type ChartPlanner } from './planning.js';
+import { chartDescription, chartSvg, hasSideLegend, plotBounds, plotSize, pathData, svgNamespace, parallelPlotWidth } from './svg.js';
+import {createGanttDensePainter} from './gantt-dense-layer.js';
 import type {SvgPathResources} from './svg.js';
 import { samePoint, pointKey, pointKeyParts } from './identity.js';
 import { describeChartData } from './table.js';
@@ -60,6 +61,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   const doc = host.ownerDocument, win = doc.defaultView!, id = mount.instanceId;
   if (doc.getElementById(id + '-svg-title')) return invalid('DUPLICATE_INSTANCE_ID');
   let data: ChartData, baseOptions: ChartOptions = {}, options: ChartOptions = {}, frame: PlanFrame, revision = 0, destroyed = false, raf = 0, lastGeometry = '', lastDrawing = '';
+  let describedGantt: ChartOptions['gantt'], ganttDescription: string | undefined, ganttOptionsRevision = 0;
   const measureHost = () => host.getBoundingClientRect().width;
   let contentReference=mount.content,content:ChartContentPorts|undefined,domContent:ReturnType<typeof createDomContentOwner>|undefined;
   let contentDepth=0,committing=false;
@@ -200,10 +202,13 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   function draw(): void {
     const resources: SvgPathResources = new Map();
     const targets:ChartSvgContentTargets|undefined=content?.axisLabel?.render||content?.dataLabel?.render?new Map():undefined;
-     const parser = new win.DOMParser(), parsed = parser.parseFromString(chartSvg(frame, options, id, undefined, [], resources,content,targets,colorsByPoint), 'image/svg+xml');
+    let dense: ReturnType<typeof createGanttDensePainter>;
+    const parser = new win.DOMParser(), parsed = parser.parseFromString(chartSvg(frame, options, id, undefined, [], resources,content,targets,colorsByPoint,
+      (...args) => (dense ??= createGanttDensePainter(doc, frame))?.paint(...args) ?? false), 'image/svg+xml');
     if(destroyed)return;
     if (parsed.querySelector('parsererror')) throw Error('INVALID_SERIALIZED_SVG');
     const next = doc.importNode(parsed.documentElement, true), paths = new Map<readonly import('@neural-charts/core').PlanCommand[], SVGPathElement[]>();
+    if (dense) next.querySelector('[data-nc-gantt-raster]')?.append(dense.canvas);
     // Keep the accessible SVG name without showing a native title over the data tooltip.
     const svgTitle = next.firstElementChild!;
     const svgDescription = svgTitle.nextElementSibling!;
@@ -286,6 +291,10 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
         edit => {
           if (mount.onGanttTaskEdit) mount.onGanttTaskEdit(edit);
           else root.dispatchEvent(new win.CustomEvent('neural-gantt-task-edit', {detail: edit, bubbles: true, composed: true}));
+        },
+        event => {
+          if (mount.onGanttDrag) mount.onGanttDrag(event);
+          else root.dispatchEvent(new win.CustomEvent('neural-gantt-drag', {detail: event, bubbles: true, composed: true}));
         },
         () => root.focus({preventScroll: true}));
     }
@@ -460,7 +469,10 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       const dependencies = task?.dependencies.length ? measurement(labels.predecessors,
         task.dependencies.map(id => ganttTaskLabels?.get(id) ?? id).join(', '), displayNumber) : '';
       if (task?.milestone) return labels.milestone + ': ' + coordinate(start) + dependencies;
-      const displayDuration = type === 'time' ? formatTimeDuration(options, duration) : format(duration);
+      const displayDuration = type !== 'time' ? format(duration) :
+        task && options.formatting?.date?.second
+          ? numberFormatter(options, {style: 'unit', unit: 'second', maximumFractionDigits: 3})(duration / 1000)
+          : formatTimeDuration(options, duration);
       return labels.duration + ': ' + displayDuration
         + measurement(labels.intervalStart, start, coordinate)
         + measurement(labels.intervalEnd, end, coordinate)
@@ -547,6 +559,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     renderPage();
   }
   function tableToggled(): void { if (!destroyed && table.open) rawTable(); }
+  let directViewportChange = false;
   function paint(changed: boolean, rangeBefore?: readonly [number, number], rowScrollChanged = false): void {
     const labels = messages(options.locale);
     if(root.isConnected)ensureChartStyles(host);
@@ -609,7 +622,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if(destroyed)return;
     renderContent(title,'title',titleModel,titleText);
     if(destroyed)return;
-    description.textContent = options.accessibility?.description ?? options.description ?? ''; description.hidden = !description.textContent; root.setAttribute('aria-label', titleText||heading);
+    description.textContent = chartDescription(options); description.hidden = !description.textContent; root.setAttribute('aria-label', titleText||heading);
     root.tabIndex = options.accessibility?.keyboard === false ? -1 : 0;
     description.id = id + '-description'; root.setAttribute('aria-describedby', [description.textContent ? description.id : '', help.textContent ? help.id : ''].filter(Boolean).join(' '));
     const drawingKey = JSON.stringify([
@@ -626,7 +639,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       svg.setAttribute('aria-label', titleText || heading);
       const svgDescription = svg.querySelector(':scope > desc');
       if (svgDescription) {
-        svgDescription.textContent = options.accessibility?.description ?? frame.description;
+        svgDescription.textContent = chartDescription(options, frame.description);
         if (svgDescription.textContent) svg.setAttribute('aria-describedby', svgDescription.id);
         else svg.removeAttribute('aria-describedby');
       }
@@ -711,7 +724,9 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     rawTable(); root.dataset.revision = String(revision); root.dataset.type = data.type;
     const replay = options.animation?.revision !== undefined && options.animation.revision !== lastAnimationRevision;
     lastAnimationRevision = options.animation?.revision;
-    if (root.isConnected) motion.apply(options, replay || changed && (!rowScrollChanged || rangeBefore !== undefined), replay ? undefined : rangeBefore);
+    const animateChange = changed && (!rowScrollChanged || rangeBefore !== undefined) &&
+      !(frame.family === 'gantt' && directViewportChange);
+    if (root.isConnected) motion.apply(options, replay || animateChange, replay ? undefined : rangeBefore, replay);
     if (focused && (doc.activeElement !== focused || focused.disabled)) {
       for (const target of root.querySelectorAll<HTMLButtonElement>('button[data-action]')) {
         if (target.dataset.action !== focused.dataset.action || target.dataset.series !== focused.dataset.series) continue;
@@ -721,11 +736,11 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       root.focus({preventScroll: true});
     }
   }
-  function commit(nextData:ChartData,nextOptions:ChartOptions,nextContent?:ChartContentPorts,replaceContent=false,retainEditWindow=false):ChartResult<number>{
-    if(destroyed)return invalid('DESTROYED');if(committing||contentDepth)return invalid('REENTRANT_UPDATE');committing=true;try{return performCommit(nextData,nextOptions,nextContent,replaceContent,retainEditWindow);}finally{committing=false;}
+  function commit(nextData:ChartData,nextOptions:ChartOptions,nextContent?:ChartContentPorts,replaceContent=false,retainEditWindow=false,ownedViewportChange=false):ChartResult<number>{
+    if(destroyed)return invalid('DESTROYED');if(committing||contentDepth)return invalid('REENTRANT_UPDATE');committing=true;try{return performCommit(nextData,nextOptions,nextContent,replaceContent,retainEditWindow,ownedViewportChange);}finally{committing=false;}
   }
   function commitInteraction(): void {
-    const result = commit(data, baseOptions);
+    const result = commit(data, baseOptions, undefined, false, false, frame.family === 'gantt');
     if (result.status === 'invalid') mount.onDiagnostic?.(result.diagnostic);
   }
   function update(d: ChartData, o: ChartOptions | undefined, c: ChartContentPorts | undefined, replaceContent: boolean): ChartResult<number> {
@@ -733,11 +748,12 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (result.status === 'ok' && o !== undefined) viewportControlled = o.viewport?.value !== undefined;
     return result;
   }
-  function performCommit(nextData: ChartData, nextOptions: ChartOptions,nextContent?:ChartContentPorts,replaceContent=false,retainEditWindow=false): ChartResult<number> {
+  function performCommit(nextData: ChartData, nextOptions: ChartOptions,nextContent?:ChartContentPorts,replaceContent=false,retainEditWindow=false,ownedViewportChange=false): ChartResult<number> {
     if (destroyed) return invalid('DESTROYED');
     ganttEditor?.cancel();
     if (gestures?.active()) gestures.cancel();
-    const checked = validateOptions(nextOptions); if (checked.status === 'invalid') return checked;
+    const checked = ownedViewportChange ? {status: 'ok' as const, value: nextOptions} : validateOptions(nextOptions);
+    if (checked.status === 'invalid') return checked;
     const requestedContent=replaceContent?nextContent:contentReference,contentChanged=requestedContent!==contentReference;let prepared=content;try{if(contentChanged)prepared=prepareContent(requestedContent);}catch{return invalid('INVALID_CONTENT_PORTS','content');}
     let next: ChartData; try { next = snapshot(nextData, false, data); } catch { return invalid('INVALID_DATA', 'data'); }
     if (!next || typeof next !== 'object' || Array.isArray(next)) return invalid('INVALID_DATA', 'data');
@@ -759,9 +775,17 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const dimensions = size(o, next);
     const requestedRow = next.type === 'gantt' ? firstGanttRow : 0;
     const prepareFrame = (hiddenIds: readonly string[]) =>
-      planWith(planner, next, o, dimensions, hiddenIds, { measureWords: requests => measureBrowserWords(doc, requests) }, requestedRow);
+      planWithValidatedOptions(planner, next, o, dimensions, hiddenIds, { measureWords: requests => measureBrowserWords(doc, requests) }, requestedRow);
+    if (o.gantt !== describedGantt) {
+      describedGantt = o.gantt;
+      const description = JSON.stringify(o.gantt);
+      if (description !== ganttDescription) {
+        ganttDescription = description;
+        ganttOptionsRevision++;
+      }
+    }
     let h = o.hiddenSeriesIds ?? hidden; const describeGeometry = () => JSON.stringify([dimensions, o.layout, h, o.viewport, o.references, o.referenceBands, o.capacity,
-      o.scales, o.hierarchy, o.gantt, requestedRow, o.colorAxis, o.appearance?.centerName, o.appearance?.bandColors, (next.type === 'pareto' || graphGroupData(next)) && o.locale === 'es']);
+      o.scales, o.hierarchy, ganttOptionsRevision, requestedRow, o.colorAxis, o.appearance?.centerName, o.appearance?.bandColors, (next.type === 'pareto' || graphGroupData(next)) && o.locale === 'es']);
     let geometry = describeGeometry();
     let result = next === data && geometry === lastGeometry ? { status: 'ok' as const, value: { ...frame, title: o.title ?? 'Chart', description: o.description ?? '', unit: o.unit ?? '' } } : prepareFrame(h);
     if (result.status === 'invalid' && o.hiddenSeriesIds === undefined && h.length) {
@@ -799,7 +823,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     colorsByPoint = pointColors(options, data);
     if (changed) {
     clearInteractionIndices();
-    regionHit = frame.family === 'contour' ? undefined : preparePlanRegionHit(frame);
+    regionHit = frame.family === 'contour' || frame.family === 'gantt' ? undefined : preparePlanRegionHit(frame);
     seriesRanks = new Uint32Array(frame.observations.length);
     // Only an existing uncontrolled selection needs reconciliation against the
     // full source. Empty/applied selections must not index every offscreen datum.
@@ -828,7 +852,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       if (!series) navigationSeries.set(o.id.seriesId, series = []);
       seriesRanks[i] = series.length;
       series.push(o);
-      if (!regionHit && frame.family !== 'contour') {
+      if (!regionHit && frame.family !== 'contour' && frame.family !== 'gantt') {
         const x = Math.floor(o.x / 32), y = Math.floor(o.y / 32);
         let row = index.get(x);
         if (!row) index.set(x, row = new Map());
@@ -866,7 +890,9 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (destroyed || !options.viewport || !frame.viewport) return invalid(destroyed ? 'DESTROYED' : 'VIEWPORT_UNAVAILABLE');
     const viewport = { ...options.viewport, value };
     if (!viewportControlled) {
-      const result = commit(data, { ...baseOptions, viewport });
+      // Gesture transforms originate in Core. Keep the validated styles, labels
+      // and bands rather than walking all of them after each viewport change.
+      const result = commit(data, { ...baseOptions, viewport }, undefined, false, false, !validate && frame.family === 'gantt');
       if (result.status === 'invalid') return result;
     } else if (validate) {
       const result = planWith(planner, data, { ...options, viewport }, size(options, data), hidden);
@@ -883,7 +909,13 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (result.status === 'invalid') mount.onDiagnostic?.(result.diagnostic);
     return result;
   }
-  gestures = viewportInput(drawing, () => ({ frame, options }), applyViewport, () => { motion.cancel(); if (!pinned) {detail.hidden = true;releaseContent(detail);} });
+  function applyDirectViewport(intent: PlanViewportIntent, state = frame.viewport): ChartResult<PlanViewportValue> {
+    const previous = directViewportChange;
+    directViewportChange = true;
+    try { return applyViewport(intent, state); }
+    finally { directViewportChange = previous; }
+  }
+  gestures = viewportInput(drawing, () => ({ frame, options }), applyDirectViewport, () => { motion.cancel(); if (!pinned) {detail.hidden = true;releaseContent(detail);} });
   function locate(e: PointerEvent, snapToSeries = false): PlanObservation | undefined {
     const region = frame.family === 'venn' || frame.family === 'pictorial' || frame.family === 'gantt';
     const target = e.target as Element;
@@ -894,7 +926,10 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const box = plotElement()!.getBoundingClientRect();
     if (!box.width || !box.height) return;
     const x = (e.clientX - box.left) * inset.width / box.width - inset.left, y = (e.clientY - box.top) * inset.height / box.height - inset.top;
-    if (region) return regionHit?.query(x, y);
+    if (region) {
+      if (frame.family === 'gantt') regionHit ??= preparePlanRegionHit(frame);
+      return regionHit?.query(x, y);
+    }
     if (frame.family === 'contour') {
       // Levels share SVG paths, so index the individual projected segments on first use.
       regionHit ??= preparePlanRegionHit({...frame, observations: frame.observations.map(o => {
@@ -1070,7 +1105,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       const state = scroll;
       if (!state || destroyed) return;
       const delta = state.delta(scrollbar.valueAsNumber);
-      if (delta) applyViewport({type:'pan', delta:{[state.axis]:delta}});
+      if (delta) applyDirectViewport({type:'pan', delta:{[state.axis]:delta}});
       // Restore the applied position when a controlled consumer rejects a proposal.
       if (!destroyed && scroll === state) scrollbar.value = String(state.position);
     });
@@ -1230,13 +1265,16 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   function exportRaster(settings: PngExportOptions, encode: (svg: string, options: PngExportOptions) => Promise<Blob>): Promise<Blob> {
     let svg: string;
     try { svg = serialize(settings); } catch (error) { return Promise.reject(error); }
+    return exportWithSignal(settings.signal, signal => encode(svg, {...settings, signal}));
+  }
+  function exportWithSignal(external: AbortSignal | undefined, encode: (signal: AbortSignal) => Promise<Blob>): Promise<Blob> {
     const controller = new win.AbortController(), abort = () => controller.abort();
     exports.add(controller);
-    settings.signal?.addEventListener('abort', abort, {once:true});
-    if (settings.signal?.aborted) controller.abort();
-    return encode(svg, {...settings, signal:controller.signal}).finally(() => {
+    external?.addEventListener('abort', abort, {once:true});
+    if (external?.aborted) controller.abort();
+    return encode(controller.signal).finally(() => {
       exports.delete(controller);
-      settings.signal?.removeEventListener('abort', abort);
+      external?.removeEventListener('abort', abort);
     });
   }
   function exportPng(settings: PngExportOptions = {}): Promise<Blob> {
@@ -1244,6 +1282,18 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   }
   function exportPdf(settings: PdfExportOptions = {}): Promise<Blob> {
     const pixelRatio = settings.pixelRatio ?? 2;
+    const scope = settings.scope ?? options.gantt?.pdfScope ?? 'view';
+    if (scope === 'schedule') {
+      if (destroyed || contentDepth || committing || data.type !== 'gantt') return Promise.reject(Error('GANTT_PDF_REQUIRES_SCHEDULE'));
+      const source = data, presentation = options;
+      return exportWithSignal(settings.signal, async signal => {
+        const {exportGanttSchedule} = await import('./gantt-pdf.js');
+        return exportGanttSchedule(doc, planner, source, presentation, id, {
+          ...(!Object.hasOwn(settings, 'content') && content ? {content} : {}), ...settings, pixelRatio, signal,
+        });
+      });
+    }
+    if (scope !== 'view') return Promise.reject(Error('INVALID_GANTT_PDF_SCOPE'));
     return exportRaster({...settings, pixelRatio}, async (svg, options) => {
       const {chartImagePdf} = await import('./pdf.js');
       const {image, width, height} = await rasterizeChartJpeg(svg, doc, options);

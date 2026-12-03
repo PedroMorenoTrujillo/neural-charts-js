@@ -25,6 +25,47 @@ test('CSV preserves nulls, signs, original precision and safely quotes formula-l
   const r = exportChartCsv(data, { bom: true, delimiter: ';' }); assert.equal(r.status, 'ok');
   assert(r.value.startsWith('\ufeff')); assert(r.value.includes("'=HYPERLINK(")); assert(r.value.includes('"-1.25"')); assert(r.value.includes('Missing measurement')); assert(r.value.endsWith('\r\n'));
 });
+
+test('heatmap interpolation extends paint without adding observations or filling holes', () => {
+  const heatmap = {
+    type: 'heatmap',
+    axes: {
+      x: {type: 'category', reversed: true, values: [{id: 'left'}, {id: 'middle'}, {id: 'right'}]},
+      y: {type: 'category', values: [{id: 'top'}, {id: 'bottom'}]},
+    },
+    data: [
+      {id: 'a', rowId: 'top', columnId: 'left', value: 0},
+      {id: 'b', rowId: 'top', columnId: 'middle', value: 20},
+      {id: 'c', rowId: 'bottom', columnId: 'left', value: 40},
+      {id: 'd', rowId: 'bottom', columnId: 'middle', value: 90},
+      {id: 'missing', rowId: 'top', columnId: 'right', value: null},
+    ],
+  };
+  const options = {appearance: {heatmapInterpolation: 'bilinear'}, layout: {gapRatio: .1, opacity: .7}};
+  const settings = {instanceId: 'smooth-heatmap'};
+  const smooth = renderChartSvg(heatmap, options, settings);
+  const original = renderChartSvg(heatmap, {layout: options.layout}, settings);
+  assert.equal(smooth.status, 'ok');
+  assert.equal(original.status, 'ok');
+  assert.match(smooth.value, /<g data-heatmap-interpolation="bilinear" aria-hidden="true" pointer-events="none" clip-path="url\(#smooth-heatmap-heatmap-cells\)"/);
+  assert.match(smooth.value, /<mask id="smooth-heatmap-heatmap-blend"/);
+  assert.match(smooth.value, /<g opacity="0.7"><polygon/);
+  assert.equal((smooth.value.match(/<polygon/g) ?? []).length, 5);
+  assert.deepEqual(smooth.value.match(/data-observation="\d+"/g), original.value.match(/data-observation="\d+"/g));
+  assert.doesNotMatch(original.value, /data-heatmap-interpolation=/);
+  const csv = exportChartCsv(heatmap);
+  assert.equal(csv.status, 'ok');
+  assert.equal(csv.value.trim().split('\r\n').length, 6);
+  assert.match(csv.value, /"90"/);
+  assert.match(csv.value, /"Missing measurement"/);
+  const classes = {
+    type: 'classes', classes: [{id: 'low', label: 'Low', maxExclusive: 40, color: '#000000'}],
+    missingColor: '#dddddd', unclassifiedColor: '#eeeeee',
+  };
+  assert.equal(renderChartSvg(heatmap, {...options, colorAxis: classes}, settings).diagnostic.reason,
+    'HEATMAP_INTERPOLATION_REQUIRES_CONTINUOUS_AXIS');
+  assert.equal(renderChartSvg(data, {appearance: options.appearance}, settings).diagnostic.reason, 'HEATMAP_INTERPOLATION_UNSUPPORTED');
+});
 test('all unmeasured catalogue variants serialize on the server and special geometry is preserved', () => {
   for (const item of catalog.filter(item => item.family !== 'wordcloud')) {
     const svg = renderChartSvg(item.data, item.options, { instanceId: 'server-' + item.family });

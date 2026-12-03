@@ -53,7 +53,7 @@ export function observationCircles(circles: readonly PlanCircle[] | undefined) {
 }
 
 /** X-range and Gantt outline commands contain the interval rectangle. Bars fill its progress. */
-export function intervalLabelBounds(frame: PlanFrame): Map<string, Map<string, PlanBar>> {
+export function intervalLabelBounds(frame: PlanFrame, minimumWidth = -Infinity, minimumHeight = -Infinity): Map<string, Map<string, PlanBar>> {
   const bySeries = new Map<string, Map<string, PlanBar>>();
   const outlines = new Map(frame.series.map(series => [series.id, series.commands ?? []]));
   const nextOutline = new Map<string, number>();
@@ -64,9 +64,11 @@ export function intervalLabelBounds(frame: PlanFrame): Map<string, Map<string, P
     nextOutline.set(id.seriesId, offset + 5);
     const start = commands?.[offset], end = commands?.[offset + 2];
     if (start?.type !== 'M' || end?.type !== 'L' || commands?.[offset + 4]?.type !== 'Z') continue;
+    const width = end.x - start.x, height = end.y - start.y;
+    if (width < minimumWidth || height < minimumHeight) continue;
     let bounds = bySeries.get(id.seriesId);
     if (!bounds) bySeries.set(id.seriesId, bounds = new Map());
-    bounds.set(id.pointId, { x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y });
+    bounds.set(id.pointId, {x: start.x, y: start.y, width, height});
   }
   return bySeries;
 }

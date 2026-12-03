@@ -154,6 +154,7 @@ const ganttNavigatorStyles = `
   fill: var(--nc-focus, #2563eb); fill-opacity: .22; stroke: var(--nc-focus, #2563eb);
   stroke-width: 2; stroke-dasharray: 4 3;
 }
+[data-nc-web] [data-gantt-edit-preview][data-live] { fill-opacity: .72; stroke-width: 1.5; stroke-dasharray: none }
 @media (forced-colors: active) {
   [data-gantt-navigator] { --nc-range-accent: Highlight; --nc-range-border: GrayText; --nc-range-muted: CanvasText }
   [data-gantt-navigator] .nc-range-rail input::-webkit-slider-thumb { forced-color-adjust: none }

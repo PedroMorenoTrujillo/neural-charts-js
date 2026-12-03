@@ -112,6 +112,11 @@ export function createGanttNavigator(doc: Document, propose: (value: PlanViewpor
   }
 
   function resize(index: number, value: number, gap: number): readonly [number, number] {
+    // Pointer positions are continuous, but the time axis uses whole milliseconds.
+    if (inputType !== 'number') {
+      value = Math.round(value);
+      gap = Math.ceil(gap);
+    }
     return index === 0 ? [clamp(value, minimum, end - gap), end] : [start, clamp(value, start + gap, maximum)];
   }
 
@@ -139,6 +144,11 @@ export function createGanttNavigator(doc: Document, propose: (value: PlanViewpor
   });
 
   function pan(delta: number): readonly [number, number] {
+    if (inputType !== 'number') {
+      const offset = Math.sign(delta) * Math.round(Math.abs(delta));
+      const shift = clamp(offset, minimum - start, maximum - end);
+      return [start + shift, end + shift];
+    }
     const span = end - start;
     const x = clamp(start + delta, minimum, maximum - span);
     return [x, x + span];
@@ -147,7 +157,8 @@ export function createGanttNavigator(doc: Document, propose: (value: PlanViewpor
     if (!canPan || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
     event.preventDefault();
     const step = (end - start) / (event.shiftKey ? 2 : 10);
-    const amount = inputType === 'date' ? Math.max(day, Math.round(step / day) * day) : step;
+    const amount = inputType === 'date' ? Math.max(day, Math.round(step / day) * day)
+      : inputType === 'datetime-local' ? Math.max(1, step) : step;
     apply(pan(event.key === 'ArrowLeft' ? -amount : amount));
   });
   windowControl.addEventListener('pointerdown', event => {
@@ -187,11 +198,12 @@ export function createGanttNavigator(doc: Document, propose: (value: PlanViewpor
       daily = density.daily;
     }
     [start, end] = window;
-    minSpan = axis && 'limits' in axis ? axis.limits?.minSpan ?? 0 : 0;
-    canPan = options.viewport?.pan !== false;
     const timed = axis?.type === 'time';
+    minSpan = axis && 'limits' in axis ? axis.limits?.minSpan ?? 0 : 0;
+    if (timed) minSpan = Math.ceil(minSpan);
+    canPan = options.viewport?.pan !== false;
     const type = timed ? daily && start % day === 0 && end % day === 0 ? 'date' : 'datetime-local' : 'number';
-    divisions = type === 'date' ? Math.min((maximum - minimum) / day, steps) : steps;
+    divisions = type === 'number' ? steps : Math.min((maximum - minimum) / (type === 'date' ? day : 1), steps);
     for (const {input} of handles) input.max = String(divisions);
     const languageChanged = locale !== options.locale || inputType !== type;
     if (languageChanged) {
@@ -203,7 +215,7 @@ export function createGanttNavigator(doc: Document, propose: (value: PlanViewpor
       if (timed) {
         const formatter = new Intl.DateTimeFormat(options.locale ?? 'en', {
           timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric',
-          ...(type === 'datetime-local' ? {hour: '2-digit', minute: '2-digit'} : {}),
+          ...(type === 'datetime-local' ? {hour: '2-digit', minute: '2-digit', second: '2-digit'} : {}),
         });
         format = value => Math.abs(value) <= 8.64e15 ? formatter.format(value) : String(value);
       }
@@ -212,9 +224,10 @@ export function createGanttNavigator(doc: Document, propose: (value: PlanViewpor
         caption.textContent = type === 'datetime-local' ? label + ' · UTC' : label;
         input.setAttribute('aria-label', label);
         date.type = type;
-        date.step = type === 'date' ? '1' : 'any';
       });
     }
+    const fieldStep = type === 'date' || type === 'datetime-local' && options.formatting?.date?.second ? '1' : 'any';
+    for (const {date} of handles) if (date.step !== fieldStep) date.step = fieldStep;
     const tokens = themeTokens(options);
     root.style.setProperty('--nc-range-border', tokens.grid);
     root.style.setProperty('--nc-range-muted', tokens.muted);
@@ -245,7 +258,8 @@ export function createGanttNavigator(doc: Document, propose: (value: PlanViewpor
         shortcuts.push({button, preset});
       }
       for (const preset of next.presets ?? (timed ? ganttDefaultPresets : [])) {
-        add(ganttPresetLabel(preset, options.locale ?? 'en'), preset);
+        const applied = timed && preset.span !== undefined ? {...preset, span: Math.ceil(preset.span)} : preset;
+        add(ganttPresetLabel(preset, options.locale ?? 'en'), applied);
       }
       if (next.showReset !== false) add(locale === 'es' ? 'Todo' : 'All');
     }
