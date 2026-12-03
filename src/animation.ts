@@ -20,17 +20,33 @@ function trackedBars(frame: PlanFrame | undefined): Map<string, PlanBar> | undef
   return result;
 }
 
+function trackedBarLabels(frame: PlanFrame, target: HTMLElement) {
+  const positions = new Map<string, {node: SVGTextElement; x: number; y: number}>();
+  for (const node of target.querySelectorAll<SVGTextElement>('[data-bar-label] > text')) {
+    const index = node.parentElement?.getAttribute('data-bar-label');
+    const point = index == null ? undefined : frame.observations[Number(index)];
+    if (point) positions.set(barKey(point.id.seriesId, point.id.pointId), {
+      node, x: Number(node.getAttribute('x')), y: Number(node.getAttribute('y')),
+    });
+  }
+  return positions;
+}
+
 /** Owns chart animations and bounded, opt-in interpolation for horizontal bars. */
 export function chartMotion(window: Window, target: HTMLElement, getFrame: () => PlanFrame) {
   const current = new Set<Animation>();
   let initialized = false, disposed = false;
   let previousBars: Map<string, PlanBar> | undefined;
+  let previousBarLabels: ReturnType<typeof trackedBarLabels> | undefined;
   const cancel = () => { for (const animation of current) animation.cancel(); current.clear(); };
   return {
     apply(options: ChartOptions, changed: boolean, previousGanttRange?: readonly [number, number], replay = false): void {
       cancel(); const initial = !initialized; initialized = true;
       const oldBars = previousBars;
-      previousBars = trackedBars(options.animation?.interpolateBars && options.animation.enabled ? getFrame() : undefined);
+      const oldLabels = previousBarLabels;
+      const trackedFrame = options.animation?.interpolateBars && options.animation.enabled ? getFrame() : undefined;
+      previousBars = trackedBars(trackedFrame);
+      previousBarLabels = trackedFrame && previousBars ? trackedBarLabels(trackedFrame, target) : undefined;
       if (disposed || !changed || !options.animation?.enabled || prefersReducedMotion(window) || typeof target.animate !== 'function') return;
       const duration = options.animation.duration ?? (previousGanttRange ? 320 : initial ? 240 : 160);
       if (!duration) return;
@@ -91,6 +107,14 @@ export function chartMotion(window: Window, target: HTMLElement, getFrame: () =>
               {transformBox: 'fill-box', transformOrigin: '0 0', transform: 'none'},
             ], duration);
           }
+          if (oldLabels && previousBarLabels) for (const [key, next] of previousBarLabels) {
+            const prior = oldLabels.get(key);
+            if (!prior || (prior.x === next.x && prior.y === next.y)) continue;
+            animate(next.node, [
+              {transform: `translate(${prior.x - next.x}px, ${prior.y - next.y}px)`},
+              {transform: 'none'},
+            ], duration);
+          }
           return;
         }
         const horizontal = frame.family === 'bar';
@@ -112,7 +136,7 @@ export function chartMotion(window: Window, target: HTMLElement, getFrame: () =>
       animate(geometry, keyframes, duration);
     },
     cancel,
-    destroy(): void { disposed = true; previousBars = undefined; cancel(); },
+    destroy(): void { disposed = true; previousBars = undefined; previousBarLabels = undefined; cancel(); },
   };
 
   function animate(node: Element, keyframes: Keyframe[], duration: number): void {
