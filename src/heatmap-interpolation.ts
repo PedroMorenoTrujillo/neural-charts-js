@@ -30,7 +30,7 @@ function extendedColor(samples: readonly (string | undefined)[], row: number, co
   return '#' + channel(red) + channel(green) + channel(blue);
 }
 
-function clipKnownCells(columns: Bands, rows: Bands, samples: readonly (string | undefined)[], preserveGutters: boolean): string {
+function clipKnownCells(columns: Bands, rows: Bands, samples: readonly (string | undefined)[], preserveGutters: boolean, missing?: ReadonlySet<number>): string {
   const rectangles: string[] = [];
   for (const row of rows) {
     let first: Bands[number] | undefined;
@@ -44,7 +44,8 @@ function clipKnownCells(columns: Bands, rows: Bands, samples: readonly (string |
       first = last = undefined;
     };
     for (const column of columns) {
-      if (samples[row.index * columns.length + column.index]) {
+      const index = row.index * columns.length + column.index;
+      if (samples[index] || missing?.has(index)) {
         first ??= column;
         last = column;
         if (preserveGutters) flush();
@@ -66,11 +67,21 @@ export function heatmapInterpolation(frame: PlanFrame, id: string): string {
   if (!layout || layout.status !== 'ready' || !cells || layout.knownCount < 2) return '';
   const {columnCount, rowCount} = layout;
   const samples = new Array<string | undefined>(columnCount * rowCount);
+  const missingPaths: string[] = [];
+  let explicitMissing: Set<number> | undefined;
+  let missingColor: string | undefined;
   let sampleCount = 0;
   for (const cell of cells) {
-    if (cell.painted && cell.color.type === 'continuous') {
+    if (!cell.painted) continue;
+    if (cell.color.type === 'continuous') {
       samples[cell.row * columnCount + cell.column] = cell.color.color;
       sampleCount++;
+    } else if (layout.gapRatio === 0 && cell.color.type === 'missing') {
+      const {from: left, to: right} = layout.columns[cell.column]!;
+      const {from: top, to: bottom} = layout.rows[cell.row]!;
+      missingPaths.push(`M${left},${top}H${right}V${bottom}H${left}Z`);
+      (explicitMissing ??= new Set()).add(cell.row * columnCount + cell.column);
+      missingColor = cell.color.color;
     }
   }
   const needsClip = layout.gapRatio > 0 || sampleCount < samples.length;
@@ -149,5 +160,15 @@ export function heatmapInterpolation(frame: PlanFrame, id: string): string {
   if (usesMask) {
     gradients.push(`<linearGradient id="${ramp}"><stop stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff"/></linearGradient><mask id="${mask}" maskContentUnits="objectBoundingBox" x="0" y="0" width="1" height="1"><rect width="1" height="1" fill="url(#${ramp})" shape-rendering="crispEdges"/></mask>`);
   }
-  return `<defs>${gradients.join('')}</defs><g data-heatmap-interpolation="bilinear" aria-hidden="true" pointer-events="none"${needsClip ? ` clip-path="url(#${clip})"` : ''} shape-rendering="crispEdges">${parts.join('')}</g>`;
+  let feather = '';
+  if (explicitMissing && missingColor) {
+    const column = layout.columns[0]!, row = layout.rows[0]!;
+    const blur = Math.min(2, (column.to - column.from) / 12, (row.to - row.from) / 12);
+    // Keep the original missing fill and feather only into measured cells.
+    const filter = id + '-missing-edge', featherClip = id + '-missing-edge-cells';
+    gradients.push(`<clipPath id="${featherClip}"><path d="${clipKnownCells(layout.columns, layout.rows, samples, false, explicitMissing)}"/></clipPath>`);
+    gradients.push(`<filter id="${filter}" filterUnits="userSpaceOnUse" x="0" y="0" width="${frame.width}" height="${frame.height}"><feMorphology operator="dilate" radius="${2 * blur}"/><feGaussianBlur stdDeviation="${blur}"/></filter>`);
+    feather = `<g data-heatmap-missing-edge="" aria-hidden="true" pointer-events="none" clip-path="url(#${featherClip})"><path d="${missingPaths.join('')}" fill="${missingColor}" filter="url(#${filter})"/></g>`;
+  }
+  return `<defs>${gradients.join('')}</defs><g data-heatmap-interpolation="bilinear" aria-hidden="true" pointer-events="none"${needsClip ? ` clip-path="url(#${clip})"` : ''} shape-rendering="crispEdges">${parts.join('')}</g>${feather}`;
 }
