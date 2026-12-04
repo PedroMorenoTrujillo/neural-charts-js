@@ -1,4 +1,5 @@
 import type { PlanFrame } from '@neural-charts/core';
+import {hexChannels} from './text-contrast.js';
 
 type Bands = NonNullable<PlanFrame['heatmapLayout']>['columns'];
 
@@ -15,6 +16,47 @@ function spans(bands: Bands) {
   });
 }
 
+function extendedColor(samples: readonly (string | undefined)[], row: number, column: number, rows: number, columns: number): string {
+  let red = 0, green = 0, blue = 0, count = 0;
+  for (let y = Math.max(0, row - 1); y <= Math.min(rows - 1, row + 1); y++) {
+    for (let x = Math.max(0, column - 1); x <= Math.min(columns - 1, column + 1); x++) {
+      const sample = samples[y * columns + x];
+      if (!sample) continue;
+      const [r, g, b] = hexChannels(sample);
+      red += r; green += g; blue += b; count++;
+    }
+  }
+  const channel = (sum: number) => Math.round(sum / count).toString(16).padStart(2, '0');
+  return '#' + channel(red) + channel(green) + channel(blue);
+}
+
+function clipKnownCells(columns: Bands, rows: Bands, samples: readonly (string | undefined)[], preserveGutters: boolean): string {
+  const rectangles: string[] = [];
+  for (const row of rows) {
+    let first: Bands[number] | undefined;
+    let last: Bands[number] | undefined;
+    const flush = () => {
+      if (first && last) {
+        const from = Math.min(first.from, last.from);
+        const to = Math.max(first.to, last.to);
+        rectangles.push(`M${from},${row.from}H${to}V${row.to}H${from}Z`);
+      }
+      first = last = undefined;
+    };
+    for (const column of columns) {
+      if (samples[row.index * columns.length + column.index]) {
+        first ??= column;
+        last = column;
+        if (preserveGutters) flush();
+      } else {
+        flush();
+      }
+    }
+    flush();
+  }
+  return rectangles.join('');
+}
+
 /**
  * Draw continuous vertical gradients on the two sides of each strip. A
  * horizontal alpha ramp blends them to produce bilinear sRGB color.
@@ -24,12 +66,24 @@ export function heatmapInterpolation(frame: PlanFrame, id: string): string {
   if (!layout || layout.status !== 'ready' || !cells || layout.knownCount < 2) return '';
   const {columnCount, rowCount} = layout;
   const samples = new Array<string | undefined>(columnCount * rowCount);
+  let sampleCount = 0;
   for (const cell of cells) {
     if (cell.painted && cell.color.type === 'continuous') {
       samples[cell.row * columnCount + cell.column] = cell.color.color;
+      sampleCount++;
     }
   }
-  const needsClip = layout.gapRatio > 0;
+  const needsClip = layout.gapRatio > 0 || sampleCount < samples.length;
+  let extensions: Map<number, string> | undefined;
+  const extend = (row: number, column: number): string => {
+    const index = row * columnCount + column;
+    extensions ??= new Map();
+    const existing = extensions.get(index);
+    if (existing) return existing;
+    const color = extendedColor(samples, row, column, rowCount, columnCount);
+    extensions.set(index, color);
+    return color;
+  };
   const parts: string[] = [], gradients: string[] = [];
   const gradientIds = new Map<string, string>();
   const rows = spans(layout.rows);
@@ -69,33 +123,28 @@ export function heatmapInterpolation(frame: PlanFrame, id: string): string {
       const upper = y.first * columnCount, lower = y.last * columnCount;
       const topLeft = samples[upper + x.first], topRight = samples[upper + x.last];
       const bottomLeft = samples[lower + x.first], bottomRight = samples[lower + x.last];
-      // Missing measurements and absent cells never enter a gradient.
-      if (!topLeft || !topRight || !bottomLeft || !bottomRight) {
+      // Extend neighboring paint only where a strip touches a sample. The clip
+      // keeps missing cells free of interpolation and preserves their own fill.
+      if (!topLeft && !topRight && !bottomLeft && !bottomRight) {
         drawStrip();
         continue;
       }
       if (!positions.length) {
         positions.push(y.start);
-        leftColors.push(topLeft);
-        rightColors.push(topRight);
+        leftColors.push(topLeft ?? extend(y.first, x.first));
+        rightColors.push(topRight ?? extend(y.first, x.last));
       }
       positions.push(y.end);
-      leftColors.push(bottomLeft);
-      rightColors.push(bottomRight);
+      leftColors.push(bottomLeft ?? extend(y.last, x.first));
+      rightColors.push(bottomRight ?? extend(y.last, x.last));
     }
     drawStrip();
   }
   if (!parts.length) return '';
   const clip = id + '-cells';
   if (needsClip) {
-    // Clip only once for the whole layer to preserve both row and column gutters.
-    const rectangles = [];
-    for (const cell of cells) {
-      if (!samples[cell.row * columnCount + cell.column]) continue;
-      const x = layout.columns[cell.column]!, y = layout.rows[cell.row]!;
-      rectangles.push(`M${x.from},${y.from}H${x.to}V${y.to}H${x.from}Z`);
-    }
-    gradients.push(`<clipPath id="${clip}"><path d="${rectangles.join('')}"/></clipPath>`);
+    const known = clipKnownCells(layout.columns, layout.rows, samples, layout.gapRatio > 0);
+    gradients.push(`<clipPath id="${clip}"><path d="${known}"/></clipPath>`);
   }
   if (usesMask) {
     gradients.push(`<linearGradient id="${ramp}"><stop stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff"/></linearGradient><mask id="${mask}" maskContentUnits="objectBoundingBox" x="0" y="0" width="1" height="1"><rect width="1" height="1" fill="url(#${ramp})" shape-rendering="crispEdges"/></mask>`);
