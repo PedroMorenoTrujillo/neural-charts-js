@@ -176,7 +176,7 @@ Labels are sampled within `labelLimit` and collision-pruned using actual rendere
 
 Heatmap/Tilemap cell labels choose black or white against the actual cell color composited with its opacity and the configured chart background. The bounded renderer tests verify at least4.5:1 for opaque/translucent light,dark and custom surfaces. This does not certify arbitrary consumer palettes for every other visual element.
 
-Set `appearance.heatmapInterpolation` to `'bilinear'` to blend neighboring rendered cell colors in a heatmap with a continuous color scale. The surface is bilinear in sRGB between the measured cell centers. Missing cells and absent coordinates never supply a color for interpolation. Cell gaps and opacity are preserved. Add `layout: { gapRatio: 0 }` to make measured regions continuous. The default `'none'` draws each cell in a single color.
+Set `appearance.heatmapInterpolation` to `'bilinear'` to blend neighboring rendered cell colors in a heatmap with a continuous color scale. The surface blends colors in sRGB between measured cell centers. Near unavailable samples, only neighboring measured colors contribute to the shading. Explicitly missing cells retain their missing color and absent cells remain empty. Cell gaps, opacity, tooltips, and exported data still use the original cells. Add `layout: { gapRatio: 0 }` to make measured regions continuous. The default `'none'` draws each cell in a single color.
 
 ```ts
 import type { ChartOptions } from '@neural-charts/web';

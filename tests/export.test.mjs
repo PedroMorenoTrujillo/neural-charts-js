@@ -53,6 +53,12 @@ test('heatmap interpolation extends paint without adding observations or filling
   assert.equal((smooth.value.match(/<polygon/g) ?? []).length, 5);
   assert.deepEqual(smooth.value.match(/data-observation="\d+"/g), original.value.match(/data-observation="\d+"/g));
   assert.doesNotMatch(original.value, /data-heatmap-interpolation=/);
+  const touching = renderChartSvg(heatmap, {appearance: options.appearance, layout: {gapRatio: 0}}, settings);
+  assert.equal(touching.status, 'ok');
+  assert.match(touching.value, /<clipPath id="smooth-heatmap-heatmap-cells"><path d="M[^M]+M[^M]+"/);
+  assert.match(touching.value, /data-heatmap-interpolation="bilinear"[^>]+clip-path="url\(#smooth-heatmap-heatmap-cells\)"/);
+  assert.doesNotMatch(touching.value, /NaN|Infinity/);
+  assert.deepEqual(touching.value.match(/data-observation="\d+"/g), original.value.match(/data-observation="\d+"/g));
   const csv = exportChartCsv(heatmap);
   assert.equal(csv.status, 'ok');
   assert.equal(csv.value.trim().split('\r\n').length, 6);
