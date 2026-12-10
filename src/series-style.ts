@@ -3,7 +3,7 @@ import type {ChartData, ChartFillGradient, ChartOptions, ChartSeriesStyle} from 
 import {pointKey} from './identity.js';
 import {hexChannels} from './text-contrast.js';
 
-const pointStyleTypes = new Set<ChartData['type']>(['line','spline','area','areaspline','mixed','column','scatter','bubble','waterfall','radar','stellar']);
+const pointStyleTypes = new Set<ChartData['type']>(['line','spline','area','areaspline','mixed','column','scatter','bubble','waterfall','radar','stellar','flags']);
 const pointIdentities = new WeakMap<ChartData, ReadonlySet<string>>();
 const gradientFamilies = new Set<ChartData['type']>([
   'line','spline','area','areaspline','streamgraph','arearange','areasplinerange','fan','column','columnrange','mixed',
@@ -19,6 +19,7 @@ export function gradientStyleError(data:ChartData,options:ChartOptions):boolean{
 export function pointStyleError(data: ChartData, options: ChartOptions): string | undefined {
   const styles = options.appearance?.points;
   if (!styles) return;
+  if (data.type !== 'flags' && styles.some(style => style.flagShape !== undefined)) return 'FLAG_SHAPE_UNSUPPORTED_FOR_TYPE';
   // Treemap IDs pair a node with its projected group and are checked in the plan.
   if (data.type === 'treemap') return;
   if (!pointStyleTypes.has(data.type) || !('series' in data) || !Array.isArray(data.series)) return 'POINT_STYLE_UNSUPPORTED_FOR_TYPE';

@@ -137,6 +137,8 @@ export interface ChartSeriesStyle {
 }
 export interface ChartPointStyle extends ChartPointId {
   readonly color: string;
+  /** Changes the mark shape of a Flags event. Omit for the standard rectangular mark. */
+  readonly flagShape?: 'square' | 'circle' | 'flag';
 }
 export interface ChartReferenceBandStyle {
   readonly id: string;
@@ -458,6 +460,8 @@ export interface ChartOptions<T extends ChartType = ChartType> {
   readonly formatting?: Readonly<{locale?: string; number?: ChartNumberFormat; date?: ChartDateFormat}>;
   readonly layout?: ChartLayoutOptions;
   readonly appearance?: Readonly<{ colors?: readonly string[]; series?: readonly ChartSeriesStyle[]; points?: readonly ChartPointStyle[]; bandColors?: readonly string[]; risingColor?: string; fallingColor?: string; lineWidth?: number; markers?: boolean; markerRadius?: number; dataLabels?: boolean; stackLabels?: boolean; centerName?: string; labelLimit?: number; dataLabelLayout?: ChartLabelLayout;
+    /** Rotates values on vertical columns in SVG degrees from -360 to 360. Zero preserves the default horizontal layout. */
+    columnDataLabelRotation?: 'column' extends T ? number : never;
     titleStyle?: ChartTextStyle; descriptionStyle?: ChartTextStyle;
     /** Minimum width of the data area. Narrower hosts scroll the SVG. */
     minPlotWidth?: number;

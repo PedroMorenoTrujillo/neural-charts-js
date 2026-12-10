@@ -671,8 +671,9 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
       checkTextLength(axis.title, 256, 'INVALID_TREEMAP_COLOR_TITLE');
       if (hasOwn(axis, 'numberFormat')) validateNumberFormat(axis.numberFormat, partialNumberFormats);
     }
-    if (o.appearance) { const a = object(o.appearance, ['colors', 'series', 'points', 'bandColors', 'lineWidth', 'markers', 'markerRadius', 'dataLabels', 'stackLabels', 'centerName', 'risingColor', 'fallingColor', 'labelLimit', 'dataLabelLayout', 'titleStyle', 'descriptionStyle', 'minPlotWidth', 'waterfall', 'heatmapInterpolation', 'heatmapBackdrop', 'barCornerRadius', 'treemapLevels']); booleans(a, ['markers', 'dataLabels', 'stackLabels']); strings(a, ['centerName']);
+    if (o.appearance) { const a = object(o.appearance, ['colors', 'series', 'points', 'bandColors', 'lineWidth', 'markers', 'markerRadius', 'dataLabels', 'stackLabels', 'centerName', 'risingColor', 'fallingColor', 'labelLimit', 'dataLabelLayout', 'columnDataLabelRotation', 'titleStyle', 'descriptionStyle', 'minPlotWidth', 'waterfall', 'heatmapInterpolation', 'heatmapBackdrop', 'barCornerRadius', 'treemapLevels']); booleans(a, ['markers', 'dataLabels', 'stackLabels']); strings(a, ['centerName']);
       checkRange(a.barCornerRadius, 0, 1000);
+      checkRange(a.columnDataLabelRotation, -360, 360);
       for (const key of ['titleStyle', 'descriptionStyle']) if (hasOwn(a, key)) validateTextStyle(a[key]);
       checkRange(a.minPlotWidth, 0, 1600);
       if (hasOwn(a, 'waterfall')) {
@@ -702,10 +703,11 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
         const points = boundedList(o.appearance.points, 256, 'POINT_STYLE_LIMIT');
         const seen = new Set<string>();
         for (const style of points) {
-          const entry = object(style, ['seriesId', 'pointId', 'color']);
+          const entry = object(style, ['seriesId', 'pointId', 'color', 'flagShape']);
           strings(entry, ['seriesId', 'pointId', 'color']);
           if (!style.seriesId || !style.pointId || style.seriesId.length > 256 || style.pointId.length > 256) throw Error('INVALID_POINT_STYLE_ID');
           validatePaint(style.color);
+          checkOption(style.flagShape, ['square', 'circle', 'flag'], 'INVALID_FLAG_SHAPE');
           const key = JSON.stringify([style.seriesId, style.pointId]);
           if (seen.has(key)) throw Error('DUPLICATE_POINT_STYLE_ID');
           seen.add(key);

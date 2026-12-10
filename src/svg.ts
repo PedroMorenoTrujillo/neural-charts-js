@@ -338,6 +338,11 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
     };
   };
   const dataLabelLayout = appearance?.dataLabelLayout ?? 'auto';
+  const requestedColumnRotation = appearance?.columnDataLabelRotation;
+  const columnRotation = family === 'column' && !horizontal && requestedColumnRotation !== undefined && Number.isFinite(requestedColumnRotation)
+    ? requestedColumnRotation % 360 : 0;
+  const labelAngle = columnRotation * Math.PI / 180;
+  const columnLabelProjection = columnRotation ? {cosine: Math.cos(labelAngle), sine: Math.sin(labelAngle)} : undefined;
   const labelLimit = appearance?.labelLimit ?? (dataLabelLayout === 'auto' ? 40 : 200);
   const layoutLabelLimit = family === 'dendrogram' && dataLabelLayout === 'auto'
     ? min(labelLimit, max(1, floor(frame.height / 26))) : labelLimit;
@@ -348,7 +353,7 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
     ? (xLast?.x ?? 0) < (xFirst?.x ?? 0)
     : (yLast?.y ?? 0) > (yFirst?.y ?? 0);
   const dataLabel = (value: string, index: number, x: number, y: number, fill: string, outline: boolean, truncate: boolean,
-    source: Pick<ChartDataLabelContext, 'observation' | 'annotation'>, horizontalBar?: Readonly<{geometry: PlanBar; paint: string}>) => {
+    source: Pick<ChartDataLabelContext, 'observation' | 'annotation'>, barStyle?: Readonly<{geometry: PlanBar; paint: string}>) => {
     const context = custom?.dataLabel ? Object.freeze({family, locale, defaultText: value, index, ...source}) : undefined;
     const label = context ? contentText(custom, 'dataLabel', context) : value;
     const cellWidth = source.annotation?.box?.width;
@@ -369,8 +374,24 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
       x += toRight ? gap : -gap;
       y += 4;
       outline = !outside;
-    } else if (horizontalBar) {
-      const {geometry: bar, paint} = horizontalBar;
+    } else if (barStyle && columnLabelProjection) {
+      const {geometry: bar, paint} = barStyle;
+      const {cosine, sine} = columnLabelProjection;
+      const halfText = Array.from(displayed).length * 3.75 + 2;
+      const halfWidth = min(frame.width / 2, Math.abs(cosine) * halfText + Math.abs(sine) * 7);
+      const halfHeight = min(frame.height / 2, Math.abs(sine) * halfText + Math.abs(cosine) * 7);
+      const towardBaseline = Math.abs(y + 12 - bar.y) < Math.abs(y + 12 - bar.y - bar.height) ? 1 : -1;
+      const end = towardBaseline > 0 ? bar.y : bar.y + bar.height;
+      const inside = bar.width >= halfWidth * 2 + 4 && bar.height >= halfHeight * 2 + 8;
+      const center = end + towardBaseline * (halfHeight + 4) * (inside ? 1 : -1);
+      x = max(halfWidth, min(frame.width - halfWidth, bar.x + bar.width / 2));
+      y = max(halfHeight, min(frame.height - halfHeight, center));
+      fill = inside ? tileText(paint) : fill;
+      const markup = textNode(x, y, displayed, 'middle', fill, !inside, `<title>${escapeXml(label)}</title>`, columnRotation)
+        .replace('<text ', '<text dominant-baseline="central" ');
+      return context ? markup.replace('<text ', `<text${target('dataLabel', context, label)} `) : markup;
+    } else if (barStyle) {
+      const {geometry: bar, paint} = barStyle;
       const labelWidth = Array.from(displayed).length * 7.5 + 2;
       y = bar.y + bar.height / 2 + 4;
       if (bar.width >= labelWidth + 8 && bar.height >= 14) {
@@ -412,6 +433,9 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
   const referenceLabels = new Map(options.referenceLabels?.map(a => [a.id, a.text]));
 
   const observationColor = (seriesId: string, pointId?: string) => colorsByPoint.size && pointId !== undefined ? colorsByPoint.get(pointKey({seriesId, pointId})) : undefined;
+  const flagShapes = family === 'flags' && appearance?.points
+    ? new Map(appearance.points.map(style => [pointKey(style), style.flagShape]))
+    : undefined;
   const stellarColors = frame.stellar && new Map(frame.observations.map(point => [pointKey(point.id), point.color]));
   const stellarColor = (seriesId: string, pointId: string) => stellarColors?.get(pointKey({seriesId, pointId}));
   const bandStyles = new Map(options.referenceBandStyles?.map(style => [style.id, style]));
@@ -814,8 +838,20 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
       for (const [fill, paths] of byFill)
         svg += `<path data-gantt-bar-count="${paths.length}" d="${paths.join(' ')}" fill="${fill}"/>`;
     } else for (const b of bars) {
-      if (denseFlags) {
-        svg += `<circle${observation(s.id, b.pointId)} ${circleGeometry(b.x + b.width / 2, b.y + b.height / 2, 1.5)} fill="${paint}"/>`;
+      if (family !== 'flags') {
+        svg += bar(b);
+        continue;
+      }
+      const shape = b.pointId === undefined ? undefined : flagShapes?.get(pointKey({seriesId: s.id, pointId: b.pointId}));
+      const center = b.x + b.width / 2;
+      const fill = observationColor(s.id, b.pointId) ?? paint;
+      if (shape === 'circle' || (denseFlags && !shape)) {
+        const radius = shape ? max(1.5, min(5, b.width / 2, b.height / 2)) : 1.5;
+        svg += `<circle${observation(s.id, b.pointId)} ${circleGeometry(center, b.y + b.height / 2, radius)} fill="${fill}"/>`;
+      } else if (shape === 'flag') {
+        const x = num(b.x), y = num(b.y), bottom = num(b.y + b.height);
+        const middle = num(b.y + b.height / 2), right = num(b.x + b.width);
+        svg += `<path${observation(s.id, b.pointId)} d="M${x},${bottom} V${y} H${right} L${num(center)},${middle} H${x} Z" fill="${fill}" stroke="${fill}" stroke-width="1"/>`;
       } else svg += bar(b);
     }
     for (const part of s.parts ?? []) {
@@ -884,7 +920,7 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
   const intervalLabels = rangeIntervals && (appearance?.dataLabels || active || selection.length ||
     options.gantt?.labels?.some(label => label.placement === 'inside'))
     ? ganttOnlyLabels ? intervalLabelBounds(frame, 8, 15) : intervalLabelBounds(frame) : undefined;
-  if ((intervalOverlay || family === 'bar') && appearance?.dataLabels) {
+  if ((intervalOverlay || family === 'bar' || columnRotation) && appearance?.dataLabels) {
     for (const series of frame.series) for (const bar of series.bars ?? []) {
       if (bar.pointId !== undefined) barLabels.set(pointKey({seriesId: series.id, pointId: bar.pointId}), bar);
     }
@@ -1011,10 +1047,10 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
         const fill = inside ? interval && !onFill ? ink : tileText(paint) : muted;
         uncutLabels += `<g data-label="" pointer-events="none">${dataLabel(value, i, x, y, fill, !inside || !!spansFillEdge, true, {observation: o})}</g>`;
       } else {
-        const horizontalBar = family === 'bar' ? barLabels.get(key) : undefined;
+        const labelBar = family === 'bar' || columnRotation ? barLabels.get(key) : undefined;
         const label = dataLabel(value, i, o.x, o.y + (cell ? 4 : -12), fill, !cell && family !== 'treemap', true, {observation: o},
-          horizontalBar ? {geometry: horizontalBar, paint} : undefined);
-        if (horizontalBar) uncutLabels += `<g data-label="" data-bar-label="${i}" pointer-events="none">${label}</g>`;
+          labelBar ? {geometry: labelBar, paint} : undefined);
+        if (labelBar && family === 'bar') uncutLabels += `<g data-label="" data-bar-label="${i}" pointer-events="none">${label}</g>`;
         else svg += `<g data-label="">${label}</g>`;
       }
     }
