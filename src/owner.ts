@@ -52,14 +52,30 @@ const viewportActions = {
 
 } as const satisfies Record<string, PlanViewportIntent>;
 
-export function createChart(host: HTMLElement, initialData: ChartData, initialOptions: ChartOptions, mount: ChartMountOptions): ChartResult<ChartController> {
-  return createChartWithPlanner(planDefaultChart, host, initialData, initialOptions, mount, createNetworkEditor);
+interface ChartOwnerFeatures {
+  readonly networkEditor?: typeof createNetworkEditor;
+  readonly ganttEditor?: typeof createGanttEditor;
+  readonly ganttNavigator?: typeof createGanttNavigator;
+  readonly ganttPainter?: typeof createGanttDensePainter;
+  readonly loadGanttSchedule?: () => Promise<typeof import('./gantt-pdf.js')>;
+  readonly heatmapBar?: typeof heatmapRasterBar;
+  readonly heatmapCell?: typeof heatmapRasterCell;
+  readonly wordMeasurements?: typeof measureBrowserWords;
 }
-export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement, initialData: ChartData, initialOptions: ChartOptions, mount: ChartMountOptions, createNetwork?: typeof createNetworkEditor): ChartResult<ChartController> {
+
+export function createChart(host: HTMLElement, initialData: ChartData, initialOptions: ChartOptions, mount: ChartMountOptions): ChartResult<ChartController> {
+  return createChartWithPlanner(planDefaultChart, host, initialData, initialOptions, mount, {
+    networkEditor: createNetworkEditor, ganttEditor: createGanttEditor, ganttNavigator: createGanttNavigator,
+    ganttPainter: createGanttDensePainter, heatmapBar: heatmapRasterBar, heatmapCell: heatmapRasterCell,
+    loadGanttSchedule: () => import('./gantt-pdf.js'),
+    wordMeasurements: measureBrowserWords,
+  });
+}
+export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement, initialData: ChartData, initialOptions: ChartOptions, mount: ChartMountOptions, features: ChartOwnerFeatures = {}): ChartResult<ChartController> {
   try {
     const descriptors = Object.getOwnPropertyDescriptors(mount);
     if (Object.entries(descriptors).some(([key, d]) => {
-      if (!Object.hasOwn(d, 'value') || !['instanceId', 'content', 'onPointActivate', 'onPlotActivate', 'onHiddenSeriesChange', 'onSelectionChange', 'onViewportChange', 'onNetworkNodeEdit', 'onDiagnostic', 'synchronization'].includes(key)) return true;
+      if (!Object.hasOwn(d, 'value') || !['instanceId', 'content', 'onPointActivate', 'onPlotActivate', 'onHiddenSeriesChange', 'onSelectionChange', 'onViewportChange', 'onGanttTaskEdit', 'onGanttDrag', 'onNetworkNodeEdit', 'onDiagnostic', 'synchronization'].includes(key)) return true;
       if(key==='content')return false;
       return key === 'synchronization' ? !d.value || typeof d.value.join !== 'function' : key !== 'instanceId' && typeof d.value !== 'function';
     })) return invalid('INVALID_MOUNT_OPTIONS');
@@ -215,8 +231,9 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const resources: SvgPathResources = new Map();
     const targets:ChartSvgContentTargets|undefined=content?.axisLabel?.render||content?.dataLabel?.render?new Map():undefined;
     let dense: ReturnType<typeof createGanttDensePainter>;
+    const ganttPainter = features.ganttPainter;
     const parser = new win.DOMParser(), parsed = parser.parseFromString(chartSvg(frame, options, id, undefined, [], resources,content,targets,colorsByPoint,
-      (...args) => (dense ??= createGanttDensePainter(doc, frame))?.paint(...args) ?? false), 'image/svg+xml');
+      ganttPainter ? (...args) => (dense ??= ganttPainter(doc, frame))?.paint(...args) ?? false : undefined), 'image/svg+xml');
     if(destroyed)return;
     if (parsed.querySelector('parsererror')) throw Error('INVALID_SERIALIZED_SVG');
     const next = doc.importNode(parsed.documentElement, true), paths = new Map<readonly import('@neural-charts/core').PlanCommand[], SVGPathElement[]>();
@@ -257,7 +274,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     return node;
   }
   function focusShape(o: PlanObservation) {
-    if (frame.heatmapLayout?.raster) return observationShape(o,heatmapRasterBar(frame,o));
+    if (frame.heatmapLayout?.raster && features.heatmapBar) return observationShape(o,features.heatmapBar(frame,o));
     if (focusFrame !== frame) {
       focusBySeries.clear();
       focusFrame = frame;
@@ -297,8 +314,8 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       }));
     }
     const chosen = new Set(selection.map(pointKey));
-    if (options.gantt?.editing && !ganttEditor) {
-      ganttEditor = createGanttEditor(drawing,
+    if (options.gantt?.editing && !ganttEditor && features.ganttEditor) {
+      ganttEditor = features.ganttEditor(drawing,
         () => ({frame, options: options.gantt?.editing, resources: data.type === 'gantt' ? data.resources : undefined,
           svg: plotElement(), inset, locale: options.locale, keyboard: options.accessibility?.keyboard !== false}),
         locate,
@@ -694,8 +711,8 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     help.textContent = options.accessibility?.keyboard === false ? '' : networkKeys ? labels.help + ' ' + networkHelp : labels.help;
     if (networkKeys) root.setAttribute('aria-keyshortcuts', 'Alt+Shift+ArrowUp Alt+Shift+ArrowDown Alt+Shift+ArrowLeft Alt+Shift+ArrowRight');
     else root.removeAttribute('aria-keyshortcuts');
-    if (options.networkEditing && !networkEditor && createNetwork) {
-      networkEditor = createNetwork(drawing, () => {
+    if (options.networkEditing && !networkEditor && features.networkEditor) {
+      networkEditor = features.networkEditor(drawing, () => {
         const svg = plotElement();
         return data.type === 'networkgraph' && svg ? {data,frame,svg,inset} : undefined;
       }, () => {
@@ -805,8 +822,8 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     }
     legend.style.gap=options.legend?.itemSpacing===undefined?'8px 16px':options.legend.itemSpacing+'px';
     paintToolbar(labels);
-    if (options.gantt?.navigator && !ganttNavigator) {
-      ganttNavigator = createGanttNavigator(doc, value => {
+    if (options.gantt?.navigator && !ganttNavigator && features.ganttNavigator) {
+      ganttNavigator = features.ganttNavigator(doc, value => {
         const result = proposeViewport(value, true);
         if (result.status === 'invalid') mount.onDiagnostic?.(result.diagnostic);
       });
@@ -890,9 +907,10 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (gradientStyleError(next, o)) return invalid('FILL_GRADIENT_UNSUPPORTED_FOR_TYPE', 'options.appearance.series');
     const dimensions = size(o, next);
     const requestedRow = next.type === 'gantt' ? firstGanttRow : 0;
+    const measureWords = features.wordMeasurements;
     const prepareFrame = (hiddenIds: readonly string[]) =>
       planWithValidatedOptions(planner, next, o, dimensions, hiddenIds, {
-        measureWords: requests => measureBrowserWords(doc, requests),
+        ...(measureWords ? {measureWords: (requests: Parameters<typeof measureWords>[1]) => measureWords(doc, requests)} : {}),
         includeContinuousPlot: !!mount.onPlotActivate,
       }, requestedRow);
     if (o.gantt !== describedGantt) {
@@ -1132,7 +1150,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   function rasterTarget(event: MouseEvent): number | undefined {
     if (!(event.target as Element | null)?.hasAttribute?.('data-heatmap-raster')) return;
     const position = plotPosition(event);
-    if (position) return heatmapRasterCell(frame, position);
+    if (position) return features.heatmapCell?.(frame, position);
   }
   function missingTarget(event: MouseEvent): number | undefined {
     if (!options.tooltip?.showMissing || options.tooltip.enabled === false || frame.family !== 'heatmap') return;
@@ -1478,10 +1496,11 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const pixelRatio = settings.pixelRatio ?? 2;
     const scope = settings.scope ?? options.gantt?.pdfScope ?? 'view';
     if (scope === 'schedule') {
-      if (destroyed || contentDepth || committing || data.type !== 'gantt') return Promise.reject(Error('GANTT_PDF_REQUIRES_SCHEDULE'));
+      const loadGanttSchedule = features.loadGanttSchedule;
+      if (destroyed || contentDepth || committing || data.type !== 'gantt' || !loadGanttSchedule) return Promise.reject(Error('GANTT_PDF_REQUIRES_SCHEDULE'));
       const source = data, presentation = options;
       return exportWithSignal(settings.signal, async signal => {
-        const {exportGanttSchedule} = await import('./gantt-pdf.js');
+        const {exportGanttSchedule} = await loadGanttSchedule();
         return exportGanttSchedule(doc, planner, source, presentation, id, {
           ...(!Object.hasOwn(settings, 'content') && content ? {content} : {}), ...settings, pixelRatio, signal,
         });
