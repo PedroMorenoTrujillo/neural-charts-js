@@ -80,6 +80,7 @@ const families = {
   "packedbubble": 11,
   "radar": 13,
   "polar": 13,
+  "stellar": 13,
   "windrose": 13,
   "radialbar": 5,
   "gantt": 1,

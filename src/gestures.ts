@@ -31,7 +31,7 @@ export function viewportInput(target: HTMLElement, get: () => Readonly<{ frame: 
     const box = svg.getBoundingClientRect(), inset = plotBounds(frame, options), plot = frame.viewport.plot ?? { x: 0, y: 0, width: frame.width, height: frame.height }, sx = box.width / inset.width, sy = box.height / inset.height;
     const bounds = { left: box.left + (inset.left + plot.x) * sx, top: box.top + (inset.top + plot.y) * sy, width: plot.width * sx, height: plot.height * sy };
     if (bounds.width <= 0 || bounds.height <= 0) return false;
-    const transposed = frame.family === 'bar' || frame.family === 'vbp' || frame.ganttRows?.orientation === 'vertical';
+    const transposed = frame.family === 'bar' || frame.family === 'vbp' || frame.cartesianOrientation === 'horizontal' || frame.columnRangeOrientation === 'horizontal' || frame.ganttRows?.orientation === 'vertical';
     session = { state: frame.viewport, box: bounds, x, y, distance, dx: 0, dy: 0, scale: 1, bar: transposed }; start(); return true;
   }
   function preview(): void {

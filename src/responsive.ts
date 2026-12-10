@@ -34,6 +34,13 @@ export function resolveResponsive(base: ChartOptions, containerWidth: number): C
         const axis = patch.axes[key];
         if (axis) axes[key] = mergeAxis(result.axes?.[key], axis);
       }
+      if (patch.axes.additionalY) {
+        const byId = new Map(result.axes?.additionalY?.map(axis => [axis.id, axis]));
+        for (const axis of patch.axes.additionalY) {
+          byId.set(axis.id, {...mergeAxis(byId.get(axis.id), axis), id: axis.id});
+        }
+        axes.additionalY = [...byId.values()];
+      }
       next.axes = axes;
     }
     result = next;

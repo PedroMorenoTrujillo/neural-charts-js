@@ -74,7 +74,7 @@ export function intervalLabelBounds(frame: PlanFrame, minimumWidth = -Infinity, 
 }
 
 type ObservationDetail =
-  | {type: 'range'; top: number; bottom: number}
+  | {type: 'range'; top: number; bottom: number; horizontal?:boolean}
   | {type: 'stroke'; commands: readonly PlanCommand[]; filled?: readonly PlanCommand[]; circles?: readonly PlanCircle[]};
 
 function directionalDetails(frame: PlanFrame) {
@@ -161,6 +161,8 @@ export function observationDetails(frame: PlanFrame) {
   if (frame.family === 'vector' || frame.family === 'windbarb') return directionalDetails(frame);
   if (frame.family === 'lollipop' || frame.family === 'dumbbell' || frame.family === 'item') return stemDetails(frame);
   if (frame.family === 'errorbar') return errorbarDetails(frame);
+  if (frame.mixedErrorbars) return (point: PlanObservation): ObservationDetail | undefined =>
+    point.errorbar ? {type:'stroke',commands:point.errorbar.commands} : undefined;
   if (frame.family === 'gantt') {
     const commands = frame.series[0]?.nodeCommands;
     const milestones = new Map<string, ObservationDetail>();
@@ -199,16 +201,18 @@ export function observationDetails(frame: PlanFrame) {
         // The observation and both edges share the same projected x.
         for (const command of commands) {
           if (command.type !== 'M' && command.type !== 'L' && command.type !== 'Q') continue;
-          const {x, y} = command, bounds = byX.get(x);
+          const horizontal = frame.cartesianOrientation === 'horizontal';
+          const category = horizontal ? command.y : command.x, extent = horizontal ? command.x : command.y;
+          const bounds = byX.get(category);
           if (bounds?.type === 'range') {
-            bounds.top = Math.min(bounds.top, y);
-            bounds.bottom = Math.max(bounds.bottom, y);
+            bounds.top = Math.min(bounds.top, extent);
+            bounds.bottom = Math.max(bounds.bottom, extent);
           } else {
-            byX.set(x, {type:'range', top:y, bottom:y});
+            byX.set(category, {type:'range',top:extent,bottom:extent,horizontal});
           }
         }
       }
     }
-    return byX.get(point.x);
+    return byX.get(frame.cartesianOrientation === 'horizontal' ? point.y : point.x);
   };
 }

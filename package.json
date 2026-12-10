@@ -1,6 +1,6 @@
 {
   "name": "@neural-charts/web",
-  "version": "1.3.3",
+  "version": "1.4.0",
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
@@ -11,6 +11,18 @@
     "docs/CUSTOM-CONTENT.md"
   ],
   "exports": {
+    "./audio": {
+      "types": "./dist/audio.d.ts",
+      "import": "./dist/audio.js"
+    },
+    "./density": {
+      "types": "./dist/density.d.ts",
+      "import": "./dist/density.js"
+    },
+    "./live": {
+      "types": "./dist/live.d.ts",
+      "import": "./dist/live.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",

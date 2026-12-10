@@ -1,32 +1,77 @@
-import type { PlanSpec, PlanOptions, PlanFrame, PlanObservation, PlanViewportValue } from '@neural-charts/core';
+import type { PlanSpec, PlanOptions, PlanFrame, PlanObservation, PlanViewportValue, PlanTreemapColorAxisSpec } from '@neural-charts/core';
 
 export type ChartType = PlanSpec['family'];
 type Source = PlanSpec;
-export type RootLayoutKey = 'parameters' | 'orientation' | 'groupGap' | 'barGap' | 'maxBarWidth' | 'holeRatio' | 'bandwidth' | 'resolution' | 'normalization' | 'gapRatio' | 'rowPadding' | 'coordinates' | 'stacking' | 'innerRadiusRatio' | 'opacity' | 'padding' | 'minFontSize' | 'maxFontSize' | 'rotations' | 'seed' | 'maxWords' | 'startAngle' | 'nodePadding' | 'nodeWidth' | 'reversed' | 'nodeRadius' | 'linkWidth' | 'pointPadding' | 'grouping' | 'labelPosition' | 'labelMaxWidth' | 'markerRadius' | 'splitSeries' | 'minRadiusRatio' | 'radiusScale' | 'columns' | 'whiskerWidth' | 'capWidth' | 'binCount' | 'intervals' | 'standardDeviations' | 'neckWidth' | 'neckHeight' | 'preset' | 'tileShape' | 'connectPoints';
+export type RootLayoutKey = 'parameters' | 'orientation' | 'groupGap' | 'barGap' | 'maxBarWidth' | 'holeRatio' | 'bandwidth' | 'resolution' | 'normalization' | 'gapRatio' | 'rowPadding' | 'coordinates' | 'stacking' | 'innerRadiusRatio' | 'opacity' | 'padding' | 'minFontSize' | 'maxFontSize' | 'rotations' | 'seed' | 'maxWords' | 'startAngle' | 'nodePadding' | 'nodeWidth' | 'reversed' | 'nodeRadius' | 'linkWidth' | 'pointPadding' | 'grouping' | 'labelPosition' | 'labelMaxWidth' | 'markerRadius' | 'splitSeries' | 'minRadiusRatio' | 'radiusScale' | 'columns' | 'whiskerWidth' | 'capWidth' | 'binCount' | 'intervals' | 'standardDeviations' | 'neckWidth' | 'neckHeight' | 'preset' | 'tileShape' | 'connectPoints' | 'jitter' | 'regressionDegree' | 'regressionDegrees' | 'polarGrid';
 type Value<S, K extends PropertyKey> = S extends unknown ? K extends keyof S ? S[K] : never : never;
-type RootLayout = { readonly [K in RootLayoutKey]?: Value<PlanSpec, K> };
+type RootLayout = { readonly [K in RootLayoutKey | 'stellarLayout' | 'networkIterations' | 'polarBubbleRadii' | 'candleWidth' | 'maxCandleWidth' | 'candleWidthBy' | 'sampleSeries' | 'raster' | 'financialOverlays']?: Value<PlanSpec, K> };
+export type ChartScatterJitter = NonNullable<RootLayout['jitter']>;
+export type ChartRegressionDegree = NonNullable<RootLayout['regressionDegree']>;
+export type ChartRegressionDegrees = NonNullable<RootLayout['regressionDegrees']>;
+export type ChartDistributionSampleSeries = NonNullable<RootLayout['sampleSeries']>;
+export type ChartFinancialOverlay = NonNullable<RootLayout['financialOverlays']>[number];
 type Pictorial = NonNullable<Extract<PlanSpec, { family: 'pictorial' }>['pictorial']>;
 type Contour = Extract<PlanSpec, { family: 'contour' }>['contour'];
 export type ChartLayoutOptions = RootLayout & Partial<Omit<NonNullable<PlanOptions['circular']>, 'gaugeStyle'>> & Readonly<{
   style?: 'solid' | 'needle';
   stackGroups?: PlanOptions['stackGroups'];
+  columnPlacement?: PlanOptions['columnPlacement'];
   /** Total width in pixels of the space at zero in a horizontal stack. Defaults to 0. */
   centerGap?: PlanOptions['centerGap'];
   bands?: Extract<PlanSpec, { family: 'bullet' }>['bands'];
   shape?: Pictorial['shape']; gap?: number; background?: boolean;
   levels?: Contour['levels']; segmentBudget?: number;
 }>;
+export type ChartColumnPlacement = NonNullable<ChartLayoutOptions['columnPlacement']>;
+export type ChartColumnPlacementSeries = NonNullable<ChartColumnPlacement['series']>[number];
 type Point<P> = P extends readonly (infer V)[] ? readonly Point<V>[] : P extends object ? { readonly [K in keyof P as K extends 'color' | 'datum' | 'markers' | 'dash' ? never : K]: Point<P[K]> } & { readonly color?: never; readonly datum?: never } : P;
 type Series<S> = S extends { readonly data: readonly (infer P)[] } ? Omit<S, 'color' | 'markers' | 'dash' | 'data'> & { readonly data: readonly Point<P>[]; readonly color?: never; readonly markers?: never; readonly dash?: never } : S;
 type Axis<A> = A extends object ? Omit<A, 'title' | 'grid' | 'labels'> & { readonly title?: never; readonly grid?: never; readonly labels?: never } : A;
-type Data<S> = S extends Source ? { readonly [K in keyof S as K extends RootLayoutKey | 'title' | 'description' | 'color' | 'unit' | 'pictorial' | 'colorAxis' | 'contour' | 'centerName' | 'centerColor' | (S['family'] extends 'bullet' ? 'bands' : never) ? never : K extends 'family' ? 'type' : K]:
-  K extends 'axes' ? { readonly [A in keyof S[K]]: Axis<S[K][A]> }
+type AxisData<A> = A extends readonly (infer Entry)[] ? readonly (Entry extends {readonly axis: infer Definition} ? Omit<Entry, 'axis'> & Readonly<{axis: Axis<Definition>}> : Entry)[] : Axis<A>;
+type Data<S> = S extends Source ? { readonly [K in keyof S as K extends keyof RootLayout | 'title' | 'description' | 'color' | 'unit' | 'pictorial' | 'colorAxis' | 'contour' | 'centerName' | 'centerColor' | (S['family'] extends 'bullet' ? 'bands' : never) ? never : K extends 'family' ? 'type' : K]:
+  K extends 'axes' ? { readonly [A in keyof S[K]]: A extends 'additionalY' ? AxisData<S[K][A]> : Axis<S[K][A]> }
     : K extends 'series' ? S[K] extends readonly (infer R)[] ? readonly Series<R>[] : S[K]
     : K extends 'tasks' ? S['family'] extends 'gantt' ? S[K] : Point<S[K]>
     : Point<S[K]>
 } & { readonly family?: never; readonly title?: never; readonly description?: never } : never;
 /** Numeric data and stable identities. Presentation belongs to options. */
 export type ChartData = Data<Source>;
+export type ChartStellarData = Extract<ChartData, {type: 'stellar'}>;
+export type ChartNetworkData = Extract<ChartData, {type: 'networkgraph'}>;
+export type ChartNetworkNode = ChartNetworkData['nodes'][number];
+export type ChartNetworkPosition = NonNullable<ChartNetworkNode['position']>;
+/** Enables direct editing on a network graph. */
+export interface ChartNetworkEditingOptions {
+  /** Normalized distance moved by a keyboard shortcut. Defaults to 0.02. */
+  readonly keyboardStep?: number;
+}
+/** A proposed pinned position for an existing node. */
+export interface ChartNetworkNodeEdit {
+  readonly id: ChartPointId;
+  readonly position: ChartNetworkPosition;
+  readonly source: 'pointer' | 'keyboard';
+}
+export type ChartStellarSeries = ChartStellarData['series'][number];
+export type ChartStellarBubble = Extract<ChartStellarSeries, {type: 'bubbles'}>['data'][number];
+export type ChartStellarSlice = Extract<ChartStellarSeries, {type: 'ring'}>['data'][number];
+export type ChartStellarLayout = NonNullable<ChartLayoutOptions['stellarLayout']>;
+export type ChartStellarColorAxis = NonNullable<Extract<PlanSpec, {family: 'stellar'}>['colorAxis']> &
+  Readonly<{title?: string; numberFormat?: ChartNumberFormat}>;
+export type ChartMixedErrorbarSeries = Extract<Extract<ChartData,{type:'mixed'}>['series'][number],{type:'errorbar'}>;
+export type ChartMixedIntervalColumnSeries = Extract<Extract<ChartData,{type:'mixed'}>['series'][number],{type:'interval-column'}>;
+export type ChartMixedIntervalColumnPoint = ChartMixedIntervalColumnSeries['data'][number];
+export type ChartMixedWindSeries = Extract<Extract<ChartData,{type:'mixed'}>['series'][number],{type:'windbarb'}>;
+export type ChartMixedWindPoint = ChartMixedWindSeries['data'][number];
+export type ChartRadarData = Extract<ChartData, {type:'radar'}>;
+export type ChartRadarLayer = ChartRadarData['series'][number];
+export type ChartRadarRangeSeries = Extract<ChartRadarLayer, {mark:'range'}>;
+export type ChartRadarBubbleSeries = Extract<ChartRadarLayer, {mark:'bubble'}>;
+export type ChartRadarSeries = Exclude<ChartRadarLayer, {mark:'range' | 'bubble'}>;
+export type ChartRadarMark = NonNullable<ChartRadarLayer['mark']>;
+export type ChartRadarGridShape = NonNullable<ChartLayoutOptions['polarGrid']>;
+export type ChartGaugeCompositionData = Extract<ChartData, {type:'gauge'; readings:readonly unknown[]}>;
+export type ChartGaugeReading = ChartGaugeCompositionData['readings'][number];
+export type ChartGaugeReadingStyle = NonNullable<ChartLayoutOptions['gaugeReadings']>[number];
 export type ChartGanttData = Extract<ChartData, {type: 'gantt'}>;
 export type ChartGanttTask = ChartGanttData['tasks'][number];
 export type ChartPointId = Readonly<{ seriesId: string; pointId: string }>;
@@ -41,6 +86,41 @@ export interface ChartNumberFormat {
   readonly useGrouping?: boolean; readonly signDisplay?: 'auto' | 'never' | 'always' | 'exceptZero';
 }
 export type ChartFillPattern = 'none' | 'diagonal' | 'dots' | 'crosshatch';
+export interface ChartDumbbellMarkerStyle {
+  readonly shape?: 'circle' | 'square' | 'diamond' | 'triangle';
+  readonly radius?: number;
+  readonly fill?: string;
+  readonly stroke?: string;
+  readonly strokeWidth?: number;
+}
+export interface ChartDumbbellMarkers {
+  readonly low?: ChartDumbbellMarkerStyle;
+  readonly high?: ChartDumbbellMarkerStyle;
+}
+export interface ChartGradientStop {
+  readonly offset: number;
+  readonly color: string;
+  readonly opacity?: number;
+}
+export interface ChartLinearGradient {
+  readonly type: 'linear';
+  /** Degrees clockwise from the left-to-right direction. */
+  readonly angle?: number;
+  readonly stops: readonly ChartGradientStop[];
+}
+export interface ChartRadialGradient {
+  readonly type: 'radial';
+  readonly cx?: number;
+  readonly cy?: number;
+  readonly radius?: number;
+  readonly stops: readonly ChartGradientStop[];
+}
+export type ChartFillGradient = ChartLinearGradient | ChartRadialGradient;
+export interface ChartSeriesEntranceAnimation {
+  readonly type?: 'auto' | 'fade' | 'wipe' | 'none';
+  readonly duration?: number;
+  readonly delay?: number;
+}
 export interface ChartSeriesStyle {
   readonly id: string; readonly color?: string;
   readonly dash?: 'solid' | 'dashed' | 'dotted';
@@ -49,6 +129,10 @@ export interface ChartSeriesStyle {
   readonly markerFill?: string;
   readonly markerStroke?: string;
   readonly markerStrokeWidth?: number;
+  /** Independent styles for the lower and upper values of a dumbbell series. */
+  readonly dumbbellMarkers?: ChartDumbbellMarkers;
+  readonly fillGradient?: ChartFillGradient;
+  readonly entranceAnimation?: ChartSeriesEntranceAnimation;
   readonly pattern?: ChartFillPattern;
 }
 export interface ChartPointStyle extends ChartPointId {
@@ -82,6 +166,24 @@ export interface ChartAxisOptions {
   readonly titleStyle?: ChartTextStyle;
   readonly numberFormat?: ChartNumberFormat;
   readonly labels?: Readonly<{maxLines?: 1 | 2 | 3; maxCharacters?: number; rotation?: number; layout?: ChartLabelLayout; style?: Omit<ChartTextStyle, 'align'>}>;
+}
+/** Presentation for the corresponding named value scale in mixed chart data. */
+export interface ChartAdditionalYAxisOptions extends Omit<ChartAxisOptions, 'mirrorCategoryLabels'> {
+  readonly id: string;
+}
+export interface ChartTreemapColorAxisOptions extends PlanTreemapColorAxisSpec {
+  /** Name of the leaf color measurement, displayed in its legend and tooltip. */
+  readonly title?: string;
+  readonly numberFormat?: ChartNumberFormat;
+}
+/** Styling for all Treemap nodes at this depth. The root is depth zero. */
+export interface ChartTreemapLevelStyle {
+  readonly depth: number;
+  readonly fill?: string;
+  readonly stroke?: string;
+  readonly strokeWidth?: number;
+  readonly labelColor?: string;
+  readonly labels?: boolean;
 }
 export interface ChartReferenceStyle {
   readonly id:string; readonly color?:string;
@@ -256,10 +358,29 @@ export type ChartGanttColumn = GanttColumnHeading & (Readonly<{
   values: readonly Readonly<{rowId: string; value: string | number | null}>[];
 }>);
 
+export type ChartGanttSymbolCommand =
+  | Readonly<{type:'M'|'L';x:number;y:number}>
+  | Readonly<{type:'Q';cx:number;cy:number;x:number;y:number}>
+  | Readonly<{type:'C';c1x:number;c1y:number;c2x:number;c2y:number;x:number;y:number}>
+  | Readonly<{type:'Z'}>;
+/** A vector path in a normalized 0–1 square. */
+export interface ChartGanttVectorSymbol {
+  readonly type:'path';
+  readonly commands:readonly ChartGanttSymbolCommand[];
+  /** Logical icon size in pixels. Defaults to 10. */
+  readonly size?:number;
+  /** Fill closed geometry with the label color. Defaults to false. */
+  readonly fill?:boolean;
+  /** Logical stroke width in pixels. Defaults to 1.5. */
+  readonly strokeWidth?:number;
+  readonly ariaLabel?:string;
+}
+export type ChartGanttTaskSymbol = 'circle' | 'diamond' | 'check' | 'flag' | ChartGanttVectorSymbol;
+
 export interface ChartGanttTaskLabel {
   readonly taskId: string;
   readonly text?: string;
-  readonly symbol?: 'circle' | 'diamond' | 'check' | 'flag';
+  readonly symbol?: ChartGanttTaskSymbol;
   /** Use `inside` for compact text on bars with enough room. */
   readonly placement?: 'above' | 'inside';
 }
@@ -314,16 +435,23 @@ export interface ChartOptions<T extends ChartType = ChartType> {
   readonly capacity?: PlanOptions['capacity'];
   readonly scales?: PlanOptions['scales'];
   readonly hierarchy?: PlanOptions['hierarchy'];
+  readonly networkEditing?: ChartNetworkEditingOptions;
   readonly gantt?: ChartGanttOptions;
   readonly referenceBands?: PlanOptions['referenceBands'];
   readonly referenceBandStyles?: readonly ChartReferenceBandStyle[];
   readonly referenceLabels?: readonly Readonly<{ id: string; text: string }>[];
   readonly referenceStyles?: readonly ChartReferenceStyle[];
   readonly annotations?: readonly Readonly<{ id: string; point: ChartPointId; text: string; dx?: number; dy?: number }>[];
+  readonly drawings?: readonly import('./drawing-types.js').ChartDrawing[];
   readonly unit?: string;
   readonly theme?: 'light' | 'dark'; readonly direction?: 'ltr' | 'rtl';
   readonly themeTokens?: import('./theme.js').ChartTheme;
   readonly locale?: 'en' | 'es';
+  readonly messages?: import('./locale.js').ChartMessages;
+  /** BCP 47 language tag for assistive technology and SVG metadata. */
+  readonly messagesLocale?: string;
+  /** Resolve the documented --nc-chart-* custom properties from the mounted host. */
+  readonly styledMode?: boolean;
   readonly width?: number; readonly height?: number;
   readonly responsive?: readonly ChartResponsiveRule[];
   readonly accessibility?: ChartAccessibilityOptions;
@@ -336,37 +464,57 @@ export interface ChartOptions<T extends ChartType = ChartType> {
     waterfall?: 'waterfall' extends T ? ChartWaterfallStyle : never;
     /** Smooth the colors between measured heatmap cells. Defaults to 'none'. */
     heatmapInterpolation?: 'heatmap' extends T ? 'none' | 'bilinear' : never;
+    heatmapBackdrop?: 'heatmap' extends T ? import('./heatmap-backdrop.js').ChartHeatmapBackdrop : never;
+    treemapLevels?: 'treemap' extends T ? readonly ChartTreemapLevelStyle[] : never;
     /** Radius in pixels for Bar and Column marks. Defaults to square corners. */
     barCornerRadius?: 'column' extends T ? number : never;
   }>;
-  readonly colorAxis?: T extends 'heatmap' | 'tilemap' ? Extract<PlanSpec, { family: 'tilemap' }>['colorAxis'] : never;
-  readonly axes?: Readonly<{ grid?: boolean; x?: ChartAxisOptions; y?: ChartAxisOptions; secondaryY?: ChartAxisOptions }>;
+  readonly colorAxis?: T extends 'treemap' ? ChartTreemapColorAxisOptions : T extends 'stellar' ? ChartStellarColorAxis : T extends 'heatmap' | 'tilemap' ? Extract<PlanSpec, { family: 'tilemap' }>['colorAxis'] : never;
+  readonly axes?: Readonly<{ grid?: boolean; x?: ChartAxisOptions; y?: ChartAxisOptions; secondaryY?: ChartAxisOptions; additionalY?: readonly ChartAdditionalYAxisOptions[] }>;
   readonly legend?: Readonly<{ visible?: boolean; position?: 'top' | 'bottom' | 'left' | 'right'; interactive?: boolean; reverse?: boolean; maxLabelCharacters?: number; itemSpacing?: number; maxHeight?: number }>;
-  readonly tooltip?: Readonly<{ enabled?: boolean; content?: 'point' | 'shared'; placement?: 'auto' | 'docked' | 'below'; crosshair?: boolean; pinnable?: boolean; background?: string; foreground?: string; maxWidth?: number; maxHeight?: number }>;
+  readonly tooltip?: Readonly<{ enabled?: boolean; content?: 'point' | 'shared'; placement?: 'auto' | 'docked' | 'below'; crosshair?: boolean; pinnable?: boolean;
+    /** Show tooltips for painted heatmap cells whose source value is null. Defaults to false. */
+    showMissing?: 'heatmap' extends T ? boolean : never;
+    background?: string; foreground?: string; maxWidth?: number; maxHeight?: number }>;
   /** Built-in download buttons in display order. Omit or pass [] to hide them. */
   readonly downloadMenu?: readonly `${ChartDownloadFormat}`[];
   /** Places the download toolbar above or below the chart and its legend. Defaults to Bottom. */
   readonly downloadMenuPosition?: `${ChartDownloadMenuPosition}`;
   /** When supplied, replaces the download menu and the default zoom buttons. */
   readonly toolbar?: Readonly<{actions: readonly ChartToolbarAction[]; position?: ChartDownloadMenuPosition}>;
-  readonly viewport?: Readonly<{ axes: 'x' | 'y' | 'xy'; value?: PlanViewportValue; controls?: boolean; zoom?: Readonly<ChartZoomOptions>; pan?: boolean; pinch?: boolean; wheel?: false | 'ctrl' | 'always' }>;
+  readonly viewport?: Readonly<{ axes: 'x' | 'y' | 'xy'; value?: PlanViewportValue; controls?: boolean; zoom?: Readonly<ChartZoomOptions>; pan?: boolean; pinch?: boolean; wheel?: false | 'ctrl' | 'always'; axisZoom?: boolean }>;
   readonly hiddenSeriesIds?: readonly string[];
   readonly selectedPoints?: readonly ChartPointId[];
   readonly references?: PlanOptions['references'];
 }
 /** Real renderer measurements; Core remains responsible for word sizing and packing. */
-export interface ChartPlanningPorts { readonly measureWords?: (requests: readonly import('@neural-charts/core').PlanWordCloudMeasurementRequest[]) => readonly import('@neural-charts/core').PlanWordCloudMeasurement[]; readonly fontKey?: string; }
+export interface ChartPlanningPorts {
+  readonly measureWords?: (requests: readonly import('@neural-charts/core').PlanWordCloudMeasurementRequest[]) => readonly import('@neural-charts/core').PlanWordCloudMeasurement[];
+  readonly fontKey?: string;
+  /** Request the continuous data projection even without mounting a chart. */
+  readonly includeContinuousPlot?: boolean;
+}
 export type ChartDiagnostic = Readonly<{ code: string; reason: string; path: string; message: string }>;
 export type ChartResult<T> = Readonly<{ status: 'ok'; value: T }> | Readonly<{ status: 'invalid'; diagnostic: ChartDiagnostic }>;
+/** Pointer activation of blank space on a continuous line, spline or scatter plot. */
+export interface ChartPlotActivation {
+  /** Time values use epoch milliseconds. Other values use the axis's data units. */
+  readonly x: Readonly<{ type: 'number' | 'time'; value: number }>;
+  readonly y: Readonly<{ type: 'number' | 'time'; value: number }>;
+  readonly source: 'pointer';
+  readonly revision: number;
+}
 export interface ChartMountOptions {
   readonly instanceId: string;
   readonly content?: import('./content.js').ChartContentPorts;
   readonly onPointActivate?: (event: Readonly<{ id: ChartPointId; observation: PlanObservation; source: 'pointer' | 'keyboard'; revision: number }>) => void;
+  readonly onPlotActivate?: (event: ChartPlotActivation) => void;
   readonly onHiddenSeriesChange?: (ids: readonly string[]) => void;
   readonly onSelectionChange?: (ids: readonly ChartPointId[]) => void;
   readonly onViewportChange?: (value: PlanViewportValue) => void;
   readonly onGanttTaskEdit?: (event: ChartGanttTaskEdit) => void;
   readonly onGanttDrag?: (event: ChartGanttDragEvent) => void;
+  readonly onNetworkNodeEdit?: (edit: ChartNetworkNodeEdit) => void;
   readonly onDiagnostic?: (diagnostic: ChartDiagnostic) => void;
   readonly synchronization?: import('./synchronization.js').ChartSynchronization;
 }

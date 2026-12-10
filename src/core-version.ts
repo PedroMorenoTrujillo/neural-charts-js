@@ -1,2 +1,2 @@
 /** Generated from the installed Core package. */
-export const coreVersion = "0.1.7";
+export const coreVersion = "0.2.0";

@@ -44,3 +44,13 @@ test('Viewport scroll retains numeric and logarithmic windows in their own coord
   assert.equal(horizontalViewportScroll({ ...viewport, displayed: { x: [0, 100] } }, false), undefined);
   assert.equal(horizontalViewportScroll({ ...viewport, displayed: {} }, true), undefined);
 });
+
+test('Financial scroll and zoom use trading time for the visual viewport', () => {
+  const viewport = {...state('x'),bounds:{x:{type:'time',domain:[0,100]},y:{type:'linear',domain:[0,10]}},
+    displayed:{x:[10,90],y:[0,10]},value:{x:[10,90]},financialTimeBreaks:[[20,80]]};
+  const scroll = horizontalViewportScroll(viewport, false);
+  assert.equal(scroll.position,500);
+  assert.equal(scroll.visible,.5);
+  assert.equal(scroll.delta(1000),.5);
+  assert.equal(viewportZoomLevel(viewport),2);
+});

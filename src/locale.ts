@@ -64,17 +64,32 @@ const translations = {
   median: ["Median","Mediana"],
   samples: ["Samples","Muestras"],
   size: ["Size","Tamaño"],
+  treemapColor: ["Color value","Valor de color"],
+  stellarAngle: ["Angle","Ángulo"],
+  stellarDistance: ["Distance","Distancia"],
+  stellarShare: ["Share","Proporción"],
   windDirection: ["Direction","Dirección"],
   toolbar: ["Chart tools","Herramientas de la gráfica"],
   downloads: ["Downloads","Descargas"],
 } as const;
 
-type Messages = Readonly<Record<keyof typeof translations, string>>;
+/** Stable chart text keys. Supply only the strings that differ from the base locale. */
+export type ChartMessages = Readonly<Partial<Record<keyof typeof translations, string>>>;
+type Messages = Required<ChartMessages>;
 function labelsFor(language: 0 | 1): Messages {
   return Object.freeze(Object.fromEntries(Object.entries(translations).map(([key, labels]) => [key, labels[language]]))) as Messages;
 }
 const english = /* @__PURE__ */ labelsFor(0);
 const spanish = /* @__PURE__ */ labelsFor(1);
-export function messages(locale: 'en' | 'es' = 'en'): Messages {
-  return locale === 'es' ? spanish : english;
+type Variants = { en?: Messages; es?: Messages };
+const messagesByOverrides = new WeakMap<ChartMessages, Variants>();
+export function validChartMessage(key: string, value: unknown): boolean {
+  return Object.hasOwn(translations, key) && typeof value === 'string' && value.trim().length > 0 && value.length <= 500;
+}
+export function messages(locale: 'en' | 'es' = 'en', overrides?: ChartMessages): Messages {
+  const fallback = locale === 'es' ? spanish : english;
+  if (!overrides) return fallback;
+  let variants = messagesByOverrides.get(overrides);
+  if (!variants) messagesByOverrides.set(overrides, variants = {});
+  return variants[locale] ??= Object.freeze({ ...fallback, ...overrides });
 }

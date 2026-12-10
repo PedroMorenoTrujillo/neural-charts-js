@@ -1,5 +1,21 @@
 import type { PlanViewportState } from '@neural-charts/core';
 
+function viewportCoordinate(state:PlanViewportState,axis:'x'|'y'): (value:number)=>number {
+  const bounds=state.bounds[axis];
+  if(bounds.type==='log')return Math.log;
+  const breaks=axis==='x'?state.financialTimeBreaks:undefined;
+  if(!breaks?.length||bounds.type!=='time'||!bounds.domain)return value=>value;
+  const origin=bounds.domain[0];
+  return value=>{
+    let elapsed=value-origin;
+    for(const [start,end]of breaks){
+      if(start>=value)break;
+      elapsed-=Math.min(end,value)-start;
+    }
+    return elapsed;
+  };
+}
+
 /** Read the magnification from the applied viewport, in the scale's own units. */
 export function viewportZoomLevel(state: PlanViewportState): number {
   let level = 1;
@@ -11,7 +27,7 @@ export function viewportZoomLevel(state: PlanViewportState): number {
       const start = bounds.ids.indexOf(window.firstId), end = bounds.ids.indexOf(window.lastId);
       if (start >= 0 && end >= start) level = Math.max(level, bounds.ids.length / (end - start + 1));
     } else if (bounds.type !== 'category' && bounds.domain && 'length' in window) {
-      const coordinate = bounds.type === 'log' ? Math.log : (value: number) => value;
+      const coordinate = viewportCoordinate(state,axis);
       const ratio = (coordinate(bounds.domain[1]) - coordinate(bounds.domain[0])) /
         (coordinate(window[1]) - coordinate(window[0]));
       if (Number.isFinite(ratio)) level = Math.max(level, ratio);
@@ -39,7 +55,7 @@ export function horizontalViewportScroll(state: PlanViewportState, transposed: b
   } else {
     const window = state.displayed[axis], domain = bounds.domain;
     if (!window || !domain) return;
-    const coordinate = bounds.type === 'log' ? Math.log : (value: number) => value;
+    const coordinate = viewportCoordinate(state,axis);
     start = coordinate(window[0]) - coordinate(domain[0]);
     span = coordinate(window[1]) - coordinate(window[0]);
     full = coordinate(domain[1]) - coordinate(domain[0]);
