@@ -9,13 +9,17 @@ import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { chromium, firefox, webkit } from '@playwright/test';
 import { catalog } from './catalog.mjs';
-import {packWeb} from './pack-web.mjs';
+import {packWeb, resolveCoreCandidate} from './pack-web.mjs';
 
 const root = path.resolve(import.meta.dirname, '..'), out = path.resolve(root,process.env.NEURAL_REVIEW_ARTIFACTS??'artifacts'), temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nc-js-consumer-')));
 fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(temp, '.owner'), 'neural-charts-js-verify');
 function run(command, args, cwd = root) { const result = spawnSync(command, args, { cwd, encoding: 'utf8', timeout: 300000, maxBuffer: 4 * 1024 * 1024 }); if (result.status !== 0) throw Error(command + ' failed: ' + result.stdout + result.stderr); return result.stdout; }
 try {
-  const archive = packWeb(), candidate = JSON.parse(fs.readFileSync(path.join(root, 'docs/core-candidate.json'))), coreArchive = path.join(root, candidate.archive);
+  const providedWebArchive = process.env.NEURAL_CHARTS_WEB_ARCHIVE;
+  const archive = providedWebArchive ? path.resolve(providedWebArchive) : packWeb();
+  const {metadata: candidate, archive: coreArchive} = resolveCoreCandidate();
+  if (providedWebArchive) assert.equal(createHash('sha256').update(fs.readFileSync(archive)).digest('hex'),
+    process.env.NEURAL_CHARTS_WEB_SHA256, 'Pinned Web archive');
   assert.equal(createHash('sha256').update(fs.readFileSync(coreArchive)).digest('hex'), candidate.sha256, 'Pinned owner candidate, not source-linked Core');
   fs.writeFileSync(path.join(temp, 'package.json'), JSON.stringify({ name: 'private-js-consumer', private: true, type: 'module' }));
   run('npm', ['install', archive, coreArchive, '--offline', '--ignore-scripts', '--no-audit', '--no-fund', '--cache', path.join(temp, 'empty-cache')], temp);
@@ -25,7 +29,7 @@ try {
   assert.throws(() => req.resolve('@neural-charts/web/src/owner'), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
   fs.writeFileSync(path.join(temp, 'types.ts'), `import type{ChartData,ChartOptions,ChartMountOptions}from'@neural-charts/web';\n${catalog.map((r, i) => `const data${i}=${JSON.stringify(r.data)} as const satisfies ChartData;\nconst options${i}=${JSON.stringify(r.options)} as const satisfies ChartOptions;`).join('\n')}\n// @ts-expect-error excluded family\nconst forbidden:ChartData={type:'gantt'};\n// @ts-expect-error style in data\nconst title:ChartData={type:'line',title:'No'};\n// @ts-expect-error business outputs are not DOM Events\nconst callback:ChartMountOptions={instanceId:'x',onPointActivate:(e:MouseEvent)=>{}};`);
   run(process.execPath, [path.join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict', '--exactOptionalPropertyTypes', '--skipLibCheck', 'false', '--target', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext', 'types.ts'], temp);
-  fs.writeFileSync(path.join(temp, 'pure.mjs'), `let reads=0;for(const key of['window','document','ResizeObserver','requestAnimationFrame'])Object.defineProperty(globalThis,key,{get(){reads++;throw Error(key)}});const m=await import('@neural-charts/web');if(m.chartTypes.length!==117||reads!==0)throw Error('Import safety');console.log(JSON.stringify({browserGlobalReads:reads,types:m.chartTypes.length}));`);
+  fs.writeFileSync(path.join(temp, 'pure.mjs'), `let reads=0;for(const key of['window','document','ResizeObserver','requestAnimationFrame'])Object.defineProperty(globalThis,key,{get(){reads++;throw Error(key)}});const m=await import('@neural-charts/web');if(reads!==0)throw Error('Import safety');if(m.chartTypes.length!==119||new Set(m.chartTypes).size!==119||!m.chartTypes.includes('stellar'))throw Error('Public chart family inventory');console.log(JSON.stringify({browserGlobalReads:reads,types:m.chartTypes.length}));`);
   const pure = JSON.parse(run(process.execPath, [path.join(temp, 'pure.mjs')], temp));
   const entry = path.join(temp, 'entry.js'); fs.writeFileSync(entry, `import{createChart}from'@neural-charts/web';globalThis.NC={createChart,cases:${JSON.stringify(catalog)}};`);
   const bundle = await build({ entryPoints: [entry], bundle: true, write: false, minify: true, platform: 'browser', format: 'iife', metafile: true, target: 'es2022' });

@@ -1,15 +1,18 @@
+import { validHeatmapImage } from './heatmap-backdrop.js';
+import { validChartMessage } from './locale.js';
 import type { planChart } from '@neural-charts/core';
 import type { PlanSpec, PlanOptions, PlanFrame } from '@neural-charts/core';
 import type { ChartData, ChartNumberFormat, ChartOptions, ChartResult, ChartPlanningPorts, ChartType } from './types.js';
 import { ChartDownloadFormat, ChartDownloadMenuPosition, ChartToolbarAction, ChartZoomPosition } from './types.js';
 import { chartCapabilities, isSupportedChartType } from './capabilities.js';
-import { allLayoutKeys, layoutKeysFor, translatedLayoutKeysFor } from './layout.js';
+import { allLayoutKeys, layoutKeysFor, supportsTransposition, translatedLayoutKeysFor } from './layout.js';
 import { planDefaultChart } from './default-planner.js';
 import {numberFormatter, dateFormatter} from './format.js';
 import {resolveResponsive} from './responsive.js';
 import {ganttTimelineUnits} from './gantt-timeline.js';
 
-import {pointStyleError} from './series-style.js';
+import {gradientStyleError, pointStyleError} from './series-style.js';
+import {pointKey} from './identity.js';
 import {hexPaint} from './text-contrast.js';
 
 const {hasOwn} = Object;
@@ -36,10 +39,10 @@ const simplePointArrays = new WeakSet<object>();
 const presentationCheckedData = new WeakSet<object>();
 export function snapshot<T>(input: T, allowUndefined = false, previous?: T): T {
   const active = new Set<object>(); let count = 0;
-  const isGantt = input !== null && typeof input === 'object' && Object.getOwnPropertyDescriptor(input, 'type')?.value === 'gantt';
+  const family = input !== null && typeof input === 'object' ? Object.getOwnPropertyDescriptor(input, 'type')?.value : undefined;
   const hasGanttOptions = input !== null && typeof input === 'object' &&
     Object.getOwnPropertyDescriptor(input, 'gantt')?.value !== undefined;
-  const limit = allowUndefined ? 2000000 : hasGanttOptions ? 1500000 : isGantt ? 1200000 : 250000;
+  const limit = allowUndefined ? 2000000 : hasGanttOptions ? 1500000 : family === 'gantt' ? 1200000 : family === 'heatmap' ? 550000 : 250000;
   let lastDetached=true, lastSimplePoint=false;
   const owned = allowUndefined ? ownedFrames : ownedInputs;
   function copy(value: unknown, depth: number, prior?: unknown, priorDetached=false,priorOwned=false,priorSimplePoint=false): unknown {
@@ -207,6 +210,52 @@ function validateTextEntry(value: unknown, keys: readonly string[]): void {
   strings(entry, ['id', 'text']);
   if (!entry.id || typeof entry.text !== 'string') throw Error('LABEL_ID_TEXT_REQUIRED');
 }
+function validateDrawingAnchor(value:unknown):void {
+  const anchor=object(value);
+  if(anchor.kind==='plot'){
+    object(value,['kind','x','y']);
+    numeric(anchor.x,0,1);numeric(anchor.y,0,1);
+  }else if(anchor.kind==='point'){
+    object(value,['kind','id','dx','dy']);
+    const id=object(anchor.id,['seriesId','pointId']);
+    strings(id,['seriesId','pointId']);
+    if(!id.seriesId||!id.pointId)throw Error('DRAWING_POINT_REQUIRED');
+    checkOwnedRanges(anchor,['dx','dy'],-4096,4096);
+  }else throw Error('DRAWING_ANCHOR_REQUIRED');
+}
+function validateDrawings(drawings:ChartOptions['drawings']):void {
+  const ids=new Set<string>();
+  const keys=['kind','id','style'];
+  for(const item of boundedList(drawings,100,'DRAWING_LIMIT')){
+    const drawing=object(item);
+    if(typeof drawing.id!=='string'||!drawing.id||drawing.id.length>128||ids.has(drawing.id))throw Error('INVALID_DRAWING_ID');
+    ids.add(drawing.id);
+    if(drawing.style!==undefined){
+      const style=object(drawing.style,['stroke','fill','strokeWidth','opacity','dash']);
+      checkPaint(style.stroke);checkPaint(style.fill);
+      checkRange(style.strokeWidth,0,32);checkRange(style.opacity,0,1);
+      checkOption(style.dash,['solid','dashed','dotted'],'INVALID_DRAWING_DASH');
+    }
+    if(drawing.kind==='line'||drawing.kind==='rect'){
+      object(item,[...keys,'from','to',drawing.kind==='line'?'arrow':'radius']);
+      validateDrawingAnchor(drawing.from);validateDrawingAnchor(drawing.to);
+      booleans(drawing,['arrow']);checkRange(drawing.radius,0,512);
+    }else if(drawing.kind==='circle'){
+      object(item,[...keys,'at','radius']);
+      validateDrawingAnchor(drawing.at);numeric(drawing.radius,.25,2048);
+    }else if(drawing.kind==='path'){
+      object(item,[...keys,'points','closed']);
+      booleans(drawing,['closed']);
+      if(!Array.isArray(drawing.points)||drawing.points.length<(drawing.closed?3:2)||drawing.points.length>256)throw Error('DRAWING_PATH_LIMIT');
+      drawing.points.forEach(validateDrawingAnchor);
+    }else if(drawing.kind==='text'){
+      object(item,[...keys,'at','text','fontSize']);
+      validateDrawingAnchor(drawing.at);
+      if(typeof drawing.text!=='string'||!drawing.text||drawing.text.length>512)throw Error('DRAWING_TEXT_REQUIRED');
+      checkRange(drawing.fontSize,8,96);
+    }else throw Error('INVALID_DRAWING_KIND');
+  }
+}
 function validatePalette(value: unknown): void {
   if (!Array.isArray(value) || value.length < 1 || value.length > 64) throw Error('HEX_PALETTE_REQUIRED');
   for (const color of value) validatePaint(color);
@@ -294,11 +343,49 @@ function validateGanttTableText(value: unknown): void {
   if (value === undefined) return;
   validateTextStyle(value);
 }
+function validateGanttLabelSymbol(input: unknown): void {
+  if (typeof input !== 'object' || input === null) {
+    checkOption(input, ['circle', 'diamond', 'check', 'flag'], 'INVALID_GANTT_LABEL');
+    return;
+  }
+  const symbol = object(input, ['type', 'commands', 'size', 'fill', 'strokeWidth', 'ariaLabel']);
+  if (symbol.type !== 'path' || !Array.isArray(symbol.commands) || symbol.commands.length < 2 || symbol.commands.length > 64) {
+    throw Error('INVALID_GANTT_LABEL_SYMBOL');
+  }
+  checkRange(symbol.size, 4, 32);
+  checkRange(symbol.strokeWidth, 0, 4);
+  booleans(symbol, ['fill']);
+  if (symbol.strokeWidth === 0 && symbol.fill !== true) throw Error('INVALID_GANTT_LABEL_SYMBOL');
+  checkTextLength(symbol.ariaLabel, 160, 'INVALID_GANTT_LABEL_SYMBOL');
+  let open = false, inSubpath = false, drawn = false;
+  for (const raw of symbol.commands) {
+    const {type} = object(raw);
+    const coords = type === 'M' || type === 'L' ? ['x','y'] : type === 'Q' ? ['cx','cy','x','y']
+      : type === 'C' ? ['c1x','c1y','c2x','c2y','x','y'] : type === 'Z' ? [] : undefined;
+    if (!coords) throw Error('INVALID_GANTT_LABEL_SYMBOL');
+    const command = object(raw, ['type', ...coords]);
+    for (const key of coords) numeric(command[key], 0, 1);
+    if (type === 'M') {
+      open = true;
+      inSubpath = false;
+    } else {
+      if (!open || type === 'Z' && !inSubpath) throw Error('INVALID_GANTT_LABEL_SYMBOL');
+      if (type === 'Z') open = false;
+      else drawn = inSubpath = true;
+    }
+  }
+  if (!drawn) throw Error('INVALID_GANTT_LABEL_SYMBOL');
+}
 
 export function validateOptions(options: ChartOptions, partialNumberFormats=false): ChartResult<ChartOptions> {
   try {
-    const o = snapshot(options), r = object(o, ['title', 'description', 'unit', 'theme', 'direction', 'width', 'height', 'layout', 'appearance', 'axes', 'legend', 'tooltip', 'viewport', 'hiddenSeriesIds', 'selectedPoints', 'references', 'colorAxis', 'locale', 'themeTokens', 'animation', 'capacity', 'scales', 'hierarchy', 'gantt', 'referenceBands', 'referenceBandStyles', 'referenceLabels', 'referenceStyles', 'annotations', 'responsive', 'accessibility', 'formatting', 'downloadMenu', 'downloadMenuPosition', 'toolbar']);
+    const o = snapshot(options), r = object(o, ['title', 'description', 'unit', 'theme', 'direction', 'width', 'height', 'layout', 'appearance', 'axes', 'legend', 'tooltip', 'viewport', 'hiddenSeriesIds', 'selectedPoints', 'references', 'colorAxis', 'locale', 'messages', 'messagesLocale', 'styledMode', 'themeTokens', 'animation', 'capacity', 'scales', 'hierarchy', 'networkEditing', 'gantt', 'referenceBands', 'referenceBandStyles', 'referenceLabels', 'referenceStyles', 'annotations', 'drawings', 'responsive', 'accessibility', 'formatting', 'downloadMenu', 'downloadMenuPosition', 'toolbar']);
     if (Object.values(r).some(v => v === null)) throw Error('NULL_OPTION');
+    if (o.drawings !== undefined) validateDrawings(o.drawings);
+    if (o.networkEditing !== undefined) {
+      const editing = object(o.networkEditing, ['keyboardStep']);
+      checkRange(editing.keyboardStep, .001, .5);
+    }
     if (o.gantt !== undefined) {
       const ganttOptions = object(o.gantt, ['rowHeight', 'barHeightRatio', 'barCornerRadius', 'groupBy', 'orientation', 'connectors', 'columns', 'tableStyle', 'navigator', 'timeline', 'editing', 'labels', 'taskStyles', 'rowBands', 'pdfScope']);
       checkOwnedRanges(ganttOptions, ['rowHeight'], 16, 96);
@@ -354,7 +441,7 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
           object(label, ['taskId', 'text', 'symbol', 'placement']);
           if (typeof label.taskId !== 'string' || !label.taskId.trim() || seen.has(label.taskId) ||
               label.text !== undefined && (typeof label.text !== 'string' || label.text.length > 256)) throw Error('INVALID_GANTT_LABEL');
-          checkOption(label.symbol, ['circle', 'diamond', 'check', 'flag'], 'INVALID_GANTT_LABEL');
+          validateGanttLabelSymbol(label.symbol);
           checkOption(label.placement, ['above', 'inside'], 'INVALID_GANTT_LABEL');
           seen.add(label.taskId);
         }
@@ -459,6 +546,14 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
     strings(r, ['title', 'description', 'unit']);
     checkOption(o.theme, ['light', 'dark'], 'INVALID_THEME');
     checkOption(o.locale, ['en', 'es'], 'INVALID_LOCALE');
+    if (o.styledMode !== undefined && typeof o.styledMode !== 'boolean') throw Error('INVALID_STYLED_MODE');
+    if (o.messages !== undefined && Object.entries(object(o.messages)).some(([key, value]) => !validChartMessage(key, value))) {
+      throw Error('INVALID_CHART_MESSAGES');
+    }
+    if (o.messagesLocale !== undefined) {
+      if (typeof o.messagesLocale !== 'string' || !o.messagesLocale || o.messagesLocale.length > 128) throw Error('INVALID_MESSAGES_LOCALE');
+      try { Intl.getCanonicalLocales(o.messagesLocale); } catch { throw Error('INVALID_MESSAGES_LOCALE'); }
+    }
     if (o.themeTokens) { const tokens = object(o.themeTokens, ['background', 'foreground', 'muted', 'grid', 'focus']); for (const value of Object.values(tokens)) validatePaint(value, 'HEX_THEME_REQUIRED', true); }
     checkOption(o.direction, ['ltr', 'rtl'], 'INVALID_DIRECTION');
     checkOwnedRanges(r, ['width', 'height'], 160, 10000);
@@ -505,13 +600,81 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
       }
     }
     if (o.layout) { const l = object(o.layout, allLayoutKeys);
+      checkOwnedRanges(l,['candleWidth','maxCandleWidth'],.25,1024);
+      if (hasOwn(l,'candleWidthBy') && l.candleWidthBy !== 'equal' && l.candleWidthBy !== 'volume') throw Error('INVALID_CANDLE_WIDTH_MODE');
+      if (hasOwn(l, 'networkIterations')) checkInteger(l.networkIterations, 0, 160, 'INVALID_NETWORK_ITERATIONS');
+      if (hasOwn(l, 'polarBubbleRadii')) {
+        const radii = l.polarBubbleRadii;
+        if (!Array.isArray(radii) || radii.length !== 2 || radii[0] > radii[1]) throw Error('INVALID_POLAR_BUBBLE_RADII');
+        radii.forEach(value => checkRange(value, 1, 24));
+      }
+      if (hasOwn(l, 'stellarLayout')) {
+        const stellar = object(l.stellarLayout, ['centerRatio', 'holeRatio', 'centerLabel', 'centerDetail', 'bubbleRadii', 'ringCount']);
+        checkOwnedRanges(stellar, ['centerRatio'], .12, .65);
+        checkOwnedRanges(stellar, ['holeRatio'], 0, .9);
+        checkTextLength(stellar.centerLabel, 48, 'INVALID_STELLAR_CENTER_LABEL');
+        checkTextLength(stellar.centerDetail, 48, 'INVALID_STELLAR_CENTER_DETAIL');
+        checkInteger(stellar.ringCount, 1, 10, 'INVALID_STELLAR_RING_COUNT');
+        if (hasOwn(stellar, 'bubbleRadii')) {
+          const radii = stellar.bubbleRadii;
+          if (!Array.isArray(radii) || radii.length !== 2 || radii[0] > radii[1]) throw Error('INVALID_STELLAR_BUBBLE_RADII');
+          radii.forEach(value => checkRange(value, 1, 24));
+        }
+      }
       checkLegacyChoice(l.orientation, ['vertical', 'horizontal'], 'INVALID_ORIENTATION');
+      checkOption(l.linkShape, ['orthogonal', 'straight', 'curved'], 'BAD_DENDROGRAM_LINK_SHAPE');
       checkLegacyChoice(l.stacking, ['sum', 'percent'], 'INVALID_STACKING');
       checkOwnedRanges(l, ['groupGap', 'barGap'], 0, 1);
       checkRange(l.maxBarWidth, 1, 10000);
+      if (hasOwn(l, 'jitter')) {
+        const jitter = object(l.jitter, ['seed', 'x', 'y']);
+        if (!hasOwn(jitter, 'seed')) throw Error('JITTER_SEED_REQUIRED');
+        checkInteger(jitter.seed, 0, 0xffffffff, 'INVALID_JITTER_SEED');
+        checkOwnedRanges(jitter, ['x', 'y'], 0, 64);
+      }
+      if (hasOwn(l, 'columnPlacement')) {
+        const placement = object(l.columnPlacement, ['grouping', 'series']);
+        checkOption(placement.grouping, ['grouped', 'overlay'], 'INVALID_COLUMN_GROUPING');
+        if (hasOwn(placement, 'series')) {
+          const ids = new Set<string>();
+          for (const style of boundedList(o.layout?.columnPlacement?.series, 16, 'COLUMN_PLACEMENT_SERIES_LIMIT')) {
+            const entry = object(style, ['id', 'width', 'offset']);
+            if (typeof style.id !== 'string' || !style.id || style.id.length > 256 || ids.has(style.id)) throw Error('INVALID_COLUMN_PLACEMENT_ID');
+            ids.add(style.id);
+            checkRange(entry.width, .25, 1024);
+            checkRange(entry.offset, -.5, .5);
+          }
+        }
+      }
+      checkOption(l.regressionDegree, [1, 2, 3], 'INVALID_REGRESSION_DEGREE');
+      if (hasOwn(l, 'regressionDegrees')) {
+        const degrees = boundedList(o.layout?.regressionDegrees, 3, 'INVALID_REGRESSION_DEGREES');
+        if (!degrees.length || hasOwn(l, 'regressionDegree') || new Set(degrees).size !== degrees.length) throw Error('INVALID_REGRESSION_DEGREES');
+        for (const degree of degrees) checkOption(degree, [1, 2, 3], 'INVALID_REGRESSION_DEGREE');
+      }
+      if (hasOwn(l, 'gaugeReadings')) {
+        const ids = new Set<string>();
+        for (const style of boundedList(o.layout?.gaugeReadings, 6, 'GAUGE_READING_STYLE_LIMIT')) {
+          const entry = object(style, ['id', 'thickness', 'ends', 'tickCount', 'radiusRatio', 'trackColor', 'targetColor']);
+          if (typeof style.id !== 'string' || !style.id || style.id.length > 96 || ids.has(style.id)) throw Error('INVALID_GAUGE_READING_STYLE_ID');
+          ids.add(style.id);
+          checkRange(entry.thickness, .1, 1);
+          checkRange(entry.radiusRatio, .2, 1);
+          checkOption(entry.ends, ['square', 'round'], 'INVALID_GAUGE_ENDS');
+          if (entry.tickCount !== 0) checkInteger(entry.tickCount, 2, 12, 'INVALID_GAUGE_TICK_COUNT');
+          checkPaint(entry.trackColor);
+          checkPaint(entry.targetColor);
+        }
+      }
     }
-    if (o.appearance) { const a = object(o.appearance, ['colors', 'series', 'points', 'bandColors', 'lineWidth', 'markers', 'markerRadius', 'dataLabels', 'stackLabels', 'centerName', 'risingColor', 'fallingColor', 'labelLimit', 'dataLabelLayout', 'titleStyle', 'descriptionStyle', 'minPlotWidth', 'waterfall', 'heatmapInterpolation', 'barCornerRadius']); booleans(a, ['markers', 'dataLabels', 'stackLabels']); strings(a, ['centerName']);
+    if (o.colorAxis) {
+      const axis = object(o.colorAxis);
+      checkTextLength(axis.title, 256, 'INVALID_TREEMAP_COLOR_TITLE');
+      if (hasOwn(axis, 'numberFormat')) validateNumberFormat(axis.numberFormat, partialNumberFormats);
+    }
+    if (o.appearance) { const a = object(o.appearance, ['colors', 'series', 'points', 'bandColors', 'lineWidth', 'markers', 'markerRadius', 'dataLabels', 'stackLabels', 'centerName', 'risingColor', 'fallingColor', 'labelLimit', 'dataLabelLayout', 'columnDataLabelRotation', 'titleStyle', 'descriptionStyle', 'minPlotWidth', 'waterfall', 'heatmapInterpolation', 'contourShading', 'heatmapBackdrop', 'barCornerRadius', 'treemapLevels']); booleans(a, ['markers', 'dataLabels', 'stackLabels', 'contourShading']); strings(a, ['centerName']);
       checkRange(a.barCornerRadius, 0, 1000);
+      checkRange(a.columnDataLabelRotation, -360, 360);
       for (const key of ['titleStyle', 'descriptionStyle']) if (hasOwn(a, key)) validateTextStyle(a[key]);
       checkRange(a.minPlotWidth, 0, 1600);
       if (hasOwn(a, 'waterfall')) {
@@ -520,14 +683,32 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
       }
       checkOption(a.dataLabelLayout, labelLayouts, 'INVALID_DATA_LABEL_LAYOUT');
       checkOption(a.heatmapInterpolation, ['none', 'bilinear'], 'INVALID_HEATMAP_INTERPOLATION');
+      if (a.heatmapBackdrop !== undefined) {
+        const image = object(a.heatmapBackdrop, ['dataUrl', 'opacity']);
+        if (!validHeatmapImage(image.dataUrl)) throw Error('INVALID_HEATMAP_BACKDROP');
+        checkOwnedRanges(image, ['opacity'], 0, 1);
+      }
+      if (hasOwn(a, 'treemapLevels')) {
+        const depths = new Set<number>();
+        for (const raw of boundedList(o.appearance.treemapLevels, 17, 'TREEMAP_LEVEL_LIMIT')) {
+          const level = object(raw, ['depth', 'fill', 'stroke', 'strokeWidth', 'labelColor', 'labels']);
+          if (typeof level.depth !== 'number' || depths.has(level.depth)) throw Error('INVALID_TREEMAP_LEVEL_DEPTH');
+          checkInteger(level.depth, 0, 16, 'INVALID_TREEMAP_LEVEL_DEPTH');
+          depths.add(level.depth);
+          for (const key of ['fill', 'stroke', 'labelColor']) checkPaint(level[key]);
+          checkRange(level.strokeWidth, 0, 8);
+          booleans(level, ['labels']);
+        }
+      }
       if (hasOwn(a, 'points')) {
         const points = boundedList(o.appearance.points, 256, 'POINT_STYLE_LIMIT');
         const seen = new Set<string>();
         for (const style of points) {
-          const entry = object(style, ['seriesId', 'pointId', 'color']);
+          const entry = object(style, ['seriesId', 'pointId', 'color', 'flagShape']);
           strings(entry, ['seriesId', 'pointId', 'color']);
           if (!style.seriesId || !style.pointId || style.seriesId.length > 256 || style.pointId.length > 256) throw Error('INVALID_POINT_STYLE_ID');
           validatePaint(style.color);
+          checkOption(style.flagShape, ['square', 'circle', 'flag'], 'INVALID_FLAG_SHAPE');
           const key = JSON.stringify([style.seriesId, style.pointId]);
           if (seen.has(key)) throw Error('DUPLICATE_POINT_STYLE_ID');
           seen.add(key);
@@ -536,7 +717,7 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
       if (hasOwn(a, 'series')) {
         const ids = new Set<string>();
         for (const style of boundedList(o.appearance.series, 128, 'SERIES_STYLE_LIMIT')) {
-          object(style, ['id', 'color', 'dash', 'marker', 'markerRadius', 'fillOpacity', 'pattern', 'markerFill', 'markerStroke', 'markerStrokeWidth']);
+          object(style, ['id', 'color', 'dash', 'marker', 'markerRadius', 'fillOpacity', 'pattern', 'markerFill', 'markerStroke', 'markerStrokeWidth', 'dumbbellMarkers', 'fillGradient', 'entranceAnimation']);
           if (typeof style.id !== 'string' || !style.id || style.id.length > 256 || ids.has(style.id)) throw Error('INVALID_SERIES_STYLE_ID'); ids.add(style.id);
           checkPaint(style.color);
           checkOption(style.dash, dashOptions, 'INVALID_DASH');
@@ -545,48 +726,105 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
           checkPaint(style.markerFill);
           checkPaint(style.markerStroke);
           checkRange(style.markerStrokeWidth, 0, 8);
+          if (hasOwn(style, 'dumbbellMarkers')) {
+            const markers = object(style.dumbbellMarkers, ['low', 'high']);
+            for (const endpoint of Object.values(markers)) {
+              const marker = object(endpoint, ['shape', 'radius', 'fill', 'stroke', 'strokeWidth']);
+              checkOption(marker.shape, ['circle', 'square', 'diamond', 'triangle'], 'INVALID_MARKER');
+              checkRange(marker.radius, 1, 16);
+              checkPaint(marker.fill);
+              checkPaint(marker.stroke);
+              checkRange(marker.strokeWidth, 0, 8);
+            }
+          }
           checkRange(style.fillOpacity, 0, 1);
           checkOption(style.pattern, ['none', 'diagonal', 'dots', 'crosshatch'], 'INVALID_PATTERN');
+          if (hasOwn(style,'entranceAnimation')) {
+            const animation=object(style.entranceAnimation,['type','duration','delay']);
+            checkOption(animation.type,['auto','fade','wipe','none'],'INVALID_SERIES_ENTRANCE_ANIMATION');
+            checkRange(animation.duration,0,2000);
+            checkRange(animation.delay,0,2000);
+          }
+          if (hasOwn(style, 'fillGradient')) {
+            const gradient = style.fillGradient;
+            if (gradient?.type === 'linear') {
+              object(gradient, ['type', 'angle', 'stops']);
+              checkRange(gradient.angle, -360, 360);
+            } else if (gradient?.type === 'radial') {
+              object(gradient, ['type', 'cx', 'cy', 'radius', 'stops']);
+              checkRange(gradient.cx, 0, 1); checkRange(gradient.cy, 0, 1);
+              checkRange(gradient.radius, .05, 2);
+            } else throw Error('INVALID_FILL_GRADIENT_TYPE');
+            const stops = boundedList(gradient.stops, 16, 'FILL_GRADIENT_STOP_LIMIT');
+            if (stops.length < 2) throw Error('FILL_GRADIENT_STOPS_REQUIRED');
+            let previous = -1;
+            for (const stop of stops) {
+              object(stop, ['offset', 'color', 'opacity']);
+              if (!Number.isFinite(stop.offset) || stop.offset < previous || stop.offset < 0 || stop.offset > 1) throw Error('INVALID_FILL_GRADIENT_OFFSET');
+              previous = stop.offset;
+              validatePaint(stop.color);
+              checkRange(stop.opacity, 0, 1);
+            }
+          }
         }
       }
       checkRange(a.lineWidth, .5, 12);
       checkRange(a.markerRadius, 1, 16);
       for (const key of ['colors', 'bandColors']) if (hasOwn(a, key)) validatePalette(a[key]);
     }
-    if (o.axes) { const a = object(o.axes, ['grid', 'x', 'y', 'secondaryY']); booleans(a, ['grid']); for (const key of ['x', 'y', 'secondaryY']) if (hasOwn(a, key)) {
-      const x = object(a[key], ['visible', 'title', 'numberFormat', 'labels', 'titleStyle', 'accessibilityDescription', 'mirrorCategoryLabels']); strings(x, ['title', 'accessibilityDescription']); booleans(x, ['visible', 'mirrorCategoryLabels']);
-      if (hasOwn(x, 'titleStyle')) validateTextStyle(x.titleStyle);
-      if (hasOwn(x, 'numberFormat')) validateNumberFormat(x.numberFormat, partialNumberFormats);
-      if (hasOwn(x, 'labels')) { const l = object(x.labels, ['maxLines', 'maxCharacters', 'rotation', 'layout', 'style']);
-        if (hasOwn(l, 'style')) {
-          const style = object(l.style, ['fontSize', 'fontWeight', 'color']);
-          validateTextStyle(style);
-          checkRange(style.fontSize, 8, 24);
+    if (o.axes) {
+      const a = object(o.axes, ['grid', 'x', 'y', 'secondaryY', 'additionalY']);
+      booleans(a, ['grid']);
+      const validateAxis = (raw: unknown, additional: boolean) => {
+        const x = object(raw, ['visible', 'title', 'numberFormat', 'labels', 'titleStyle', 'accessibilityDescription', additional ? 'id' : 'mirrorCategoryLabels']);
+        strings(x, ['title', 'accessibilityDescription']);
+        booleans(x, ['visible', 'mirrorCategoryLabels']);
+        if (hasOwn(x, 'titleStyle')) validateTextStyle(x.titleStyle);
+        if (hasOwn(x, 'numberFormat')) validateNumberFormat(x.numberFormat, partialNumberFormats);
+        if (hasOwn(x, 'labels')) {
+          const l = object(x.labels, ['maxLines', 'maxCharacters', 'rotation', 'layout', 'style']);
+          if (hasOwn(l, 'style')) {
+            const style = object(l.style, ['fontSize', 'fontWeight', 'color']);
+            validateTextStyle(style);
+            checkRange(style.fontSize, 8, 24);
+          }
+          checkOption(l.layout, labelLayouts, 'INVALID_AXIS_LABEL_LAYOUT');
+          if (l.maxLines !== undefined && (![1, 2, 3].includes(Number(l.maxLines)) || typeof l.maxLines !== 'number')) throw Error('INVALID_LABEL_LINES');
+          checkInteger(l.maxCharacters, 3, 80, 'INVALID_LABEL_CHARACTERS');
+          checkRange(l.rotation, -90, 90);
         }
-        checkOption(l.layout, labelLayouts, 'INVALID_AXIS_LABEL_LAYOUT');
-        if (l.maxLines !== undefined && (![1, 2, 3].includes(Number(l.maxLines)) || typeof l.maxLines !== 'number')) throw Error('INVALID_LABEL_LINES');
-        checkInteger(l.maxCharacters, 3, 80, 'INVALID_LABEL_CHARACTERS');
-        checkRange(l.rotation, -90, 90);
+        return x;
+      };
+      for (const key of ['x', 'y', 'secondaryY']) if (hasOwn(a, key)) validateAxis(a[key], false);
+      if (hasOwn(a, 'additionalY')) {
+        if (!Array.isArray(a.additionalY) || a.additionalY.length > 15) throw Error('INVALID_ADDITIONAL_Y_SETTINGS');
+        const ids = new Set<string>();
+        for (const axis of a.additionalY) {
+          const {id} = validateAxis(axis, true);
+          if (typeof id !== 'string' || !id.trim() || id.length > 64 || ids.has(id)) throw Error('INVALID_ADDITIONAL_Y_AXIS_ID');
+          ids.add(id);
+        }
       }
-    } }
+    }
     if (o.legend) { const l = object(o.legend, ['visible', 'position', 'interactive', 'reverse', 'maxLabelCharacters', 'itemSpacing', 'maxHeight']); booleans(l, ['visible', 'interactive', 'reverse']); checkLegacyChoice(l.position, ['top', 'bottom', 'left', 'right'], 'INVALID_LEGEND_POSITION');
       checkInteger(l.maxLabelCharacters, 3, 256, 'INVALID_LEGEND_LABEL_LIMIT');
       checkRange(l.itemSpacing, 0, 32);
       checkRange(l.maxHeight, 48, 1200);
     }
     if (o.tooltip) {
-      const t = object(o.tooltip, ['enabled', 'content', 'placement', 'crosshair', 'pinnable', 'background', 'foreground', 'maxWidth', 'maxHeight']);
+      const t = object(o.tooltip, ['enabled', 'content', 'placement', 'crosshair', 'pinnable', 'showMissing', 'background', 'foreground', 'maxWidth', 'maxHeight']);
       checkRange(t.maxWidth, 48, 1200);
       checkRange(t.maxHeight, 40, 1200);
       for (const key of ['background', 'foreground']) checkPaint(t[key]);
-      booleans(t, ['enabled', 'crosshair', 'pinnable']);
+      booleans(t, ['enabled', 'crosshair', 'pinnable', 'showMissing']);
       checkLegacyChoice(t.content, ['point', 'shared'], 'INVALID_TOOLTIP_CONTENT');
       checkLegacyChoice(t.placement, ['auto', 'docked', 'below'], 'INVALID_TOOLTIP_PLACEMENT');
     }
     if (o.viewport) {
-      const v = object(o.viewport, ['axes', 'value', 'controls', 'zoom', 'pan', 'pinch', 'wheel']);
-      booleans(v, ['controls', 'pan', 'pinch']);
+      const v = object(o.viewport, ['axes', 'value', 'controls', 'zoom', 'pan', 'pinch', 'wheel', 'axisZoom']);
+      booleans(v, ['controls', 'pan', 'pinch', 'axisZoom']);
       checkOption(String(v.axes), ['x', 'y', 'xy'], 'INVALID_VIEWPORT_AXES');
+      if(v.axisZoom===true&&v.axes==='y')throw Error('AXIS_ZOOM_REQUIRES_X');
       checkOption(v.wheel, [false, 'ctrl', 'always'], 'INVALID_WHEEL_MODE');
       if (o.viewport.zoom !== undefined) {
         const z = object(o.viewport.zoom, ['showSlider', 'position', 'min', 'max', 'step', 'increment', 'label']);
@@ -606,9 +844,11 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
     for (const key of ['risingColor', 'fallingColor'] as const) checkPaint(o.appearance?.[key]);
     checkRange(o.appearance?.labelLimit, 1, 200);
     if (o.annotations) for (const a of boundedList(o.annotations, 100, 'ANNOTATION_LIMIT')) {
-      validateTextEntry(a, ['id', 'point', 'text', 'dx', 'dy']);
+      validateTextEntry(a, ['id', 'point', 'text', 'dx', 'dy', 'shape', 'details']);
       if (!a.point || typeof a.point.seriesId !== 'string' || typeof a.point.pointId !== 'string') throw Error('ANNOTATION_IDENTITY_REQUIRED');
       checkRange(a.dx, -1000, 1000); checkRange(a.dy, -1000, 1000);
+      checkOption(a.shape, ['label','flag'], 'INVALID_ANNOTATION_SHAPE');
+      checkTextLength(a.details, 512, 'INVALID_ANNOTATION_DETAILS');
     }
     if (o.referenceLabels) for (const a of boundedList(o.referenceLabels, 100, 'REFERENCE_LABEL_LIMIT')) validateTextEntry(a, ['id', 'text']);
     if (r.referenceBandStyles !== undefined) {
@@ -663,7 +903,7 @@ function planFrame(planner: ChartPlanner, data: ChartData, options: ChartOptions
       const path = ['data'];
       function check(value: object): void {
         if (simplePointArrays.has(value)) return;
-        const axis = path.length === 3 && path[1] === 'axes' && !path[2]!.includes('.');
+        const axis = path[1] === 'axes' && (path.length === 3 && !path[2]!.includes('.') || path.length === 5 && path[2] === 'additionalY' && path[4] === 'axis');
         const ganttDependency = safe.type === 'gantt' && path.length === 5 && path[1] === 'tasks' && path[3] === 'dependencies';
         for (const key of Object.keys(value)) {
           if ((!ganttDependency && (key === 'color' || key === 'dash')) || key === 'datum' || key === 'markers' ||
@@ -684,7 +924,18 @@ function planFrame(planner: ChartPlanner, data: ChartData, options: ChartOptions
     const validated = optionsValidated ? {status:'ok' as const, value:options} : validateOptions(options);
     if (validated.status === 'invalid') return validated;
     const o = validated.value, { type, ...definition } = safe, layout = o.layout;
+    const additionalY = safe.type === 'mixed' ? safe.axes?.additionalY : undefined;
+    const additionalOptions = o.axes?.additionalY;
+    if (additionalOptions?.some(option => !Array.isArray(additionalY) || !additionalY.some(axis => axis?.id === option.id))) {
+      return invalid('UNKNOWN_ADDITIONAL_Y_AXIS', 'options.axes.additionalY');
+    }
     if (o.gantt !== undefined && type !== 'gantt') return invalid('GANTT_OPTIONS_UNSUPPORTED_FOR_TYPE', 'options.gantt');
+    if (o.networkEditing !== undefined && type !== 'networkgraph') {
+      return invalid('NETWORK_EDITING_UNSUPPORTED_FOR_TYPE', 'options.networkEditing');
+    }
+    if (o.networkEditing && safe.type === 'networkgraph' && Array.isArray(safe.nodes) && safe.nodes.some(node => node?.layer !== undefined)) {
+      return invalid('NETWORK_EDITING_REQUIRES_FORCE_LAYOUT', 'options.networkEditing');
+    }
     if (safe.type === 'gantt' && safe.axes?.x?.type !== 'time' &&
         o.gantt?.navigator?.presets?.some(preset => preset.unit !== undefined)) {
       return invalid('GANTT_CALENDAR_PRESETS_REQUIRE_TIME_AXIS', 'options.gantt.navigator.presets');
@@ -695,19 +946,37 @@ function planFrame(planner: ChartPlanner, data: ChartData, options: ChartOptions
     if (type !== 'gantt' && (o.capacity?.points ?? 0) > 50_000) return invalid('OPTION_OUT_OF_RANGE', 'options.capacity.points');
     const pointError = pointStyleError(safe, o);
     if (pointError) return invalid(pointError, 'options.appearance.points');
+    if (gradientStyleError(safe, o)) return invalid('FILL_GRADIENT_UNSUPPORTED_FOR_TYPE', 'options.appearance.series');
 if (layout) {
       const translated = translatedLayoutKeysFor(type);
       if (Object.keys(layout).some(key => !forwardedKeys.includes(key) && !translated.includes(key))) return invalid('LAYOUT_UNSUPPORTED_FOR_TYPE', 'options.layout');
     }
-    if (o.colorAxis && !['heatmap', 'tilemap'].includes(type)) return invalid('COLOR_AXIS_UNSUPPORTED', 'options.colorAxis');
+    if (o.colorAxis && !['heatmap', 'tilemap', 'treemap', 'stellar'].includes(type)) return invalid('COLOR_AXIS_UNSUPPORTED', 'options.colorAxis');
+    if (o.appearance?.treemapLevels && type !== 'treemap') return invalid('TREEMAP_LEVELS_UNSUPPORTED', 'options.appearance.treemapLevels');
     if (o.appearance?.waterfall && type !== 'waterfall') return invalid('WATERFALL_STYLE_UNSUPPORTED', 'options.appearance.waterfall');
+    if (o.appearance?.heatmapBackdrop !== undefined && type !== 'heatmap') {
+      return invalid('HEATMAP_BACKDROP_UNSUPPORTED', 'options.appearance.heatmapBackdrop');
+    }
+    if (o.appearance?.contourShading !== undefined && type !== 'contour') {
+      return invalid('CONTOUR_SHADING_UNSUPPORTED', 'options.appearance.contourShading');
+    }
     if (o.appearance?.heatmapInterpolation !== undefined && type !== 'heatmap') {
       return invalid('HEATMAP_INTERPOLATION_UNSUPPORTED', 'options.appearance.heatmapInterpolation');
     }
     if (o.appearance?.heatmapInterpolation === 'bilinear' && o.colorAxis?.type === 'classes') {
       return invalid('HEATMAP_INTERPOLATION_REQUIRES_CONTINUOUS_AXIS', 'options.appearance.heatmapInterpolation');
     }
+    if (type === 'heatmap' && o.layout?.raster && o.appearance?.heatmapInterpolation === 'bilinear') {
+      return invalid('HEATMAP_RASTER_REQUIRES_DISCRETE_CELLS', 'options.appearance.heatmapInterpolation');
+    }
     const plan: Record<string, unknown> = definition;
+    if (Array.isArray(additionalY) && additionalOptions?.length) {
+      const titles = new Map(additionalOptions.map(axis => [axis.id, axis.title]));
+      plan.axes = {...(definition as {axes?: object}).axes, additionalY: additionalY.map(entry => {
+        const title = entry?.axis && titles.get(entry.id);
+        return title === undefined ? entry : {...entry, axis: {...entry.axis, title}};
+      })};
+    }
     if (layout) for (const key of forwardedKeys) {
       if (hasOwn(layout, key)) plan[key] = (layout as Readonly<Record<string, unknown>>)[key];
     }
@@ -723,7 +992,10 @@ if (layout) {
         }));
       }
     }
-    if (o.colorAxis) plan.colorAxis = o.colorAxis;
+    if (o.colorAxis && (type === 'treemap' || type === 'stellar')) {
+      const {title: _title, numberFormat: _numberFormat, ...axis} = o.colorAxis as NonNullable<ChartOptions<'treemap' | 'stellar'>['colorAxis']>;
+      plan.colorAxis = axis;
+    } else if (o.colorAxis) plan.colorAxis = o.colorAxis;
     if (type === 'pictorial') plan.pictorial = { shape: layout?.shape ?? { type: 'preset', name: 'person' }, gap: layout?.gap ?? 8, background: layout?.background ?? true };
     if (type === 'contour') {
       const {levels = [], segmentBudget} = layout ?? {};
@@ -731,6 +1003,11 @@ if (layout) {
     }
     if (type === 'fan' && o.appearance?.centerName) plan.centerName = o.appearance.centerName;
     const calculation = { ...size, hiddenSeriesIds: hidden } as { -readonly [K in keyof PlanOptions]: PlanOptions[K] };
+    if (layout?.orientation === 'horizontal' && supportsTransposition(type)) calculation.transposeCartesian = true;
+    if (ports.includeContinuousPlot && (type === 'line' || type === 'spline' || type === 'scatter' ||
+        safe.type === 'mixed' && safe.axes?.x?.type === 'linear')) {
+      calculation.includeContinuousPlot = true;
+    }
     if (type === 'gantt') {
       const {columns: _columns, tableStyle: _tableStyle, barCornerRadius: _barCornerRadius, navigator: _navigator, timeline: _timeline, editing: _editing, labels: _labels,
         taskStyles: _taskStyles, rowBands: _rowBands, pdfScope: _pdf, ...gantt} = o.gantt ?? {};
@@ -739,12 +1016,14 @@ if (layout) {
     if (layout?.stacking && type !== 'windrose') calculation.stacking = layout.stacking;
     if (layout?.stackGroups) calculation.stackGroups = layout.stackGroups;
     if (layout?.centerGap !== undefined) calculation.centerGap = layout.centerGap;
+    if (layout?.columnPlacement !== undefined) calculation.columnPlacement = layout.columnPlacement;
     if (layout && ['pie', 'donut', 'gauge'].includes(type)) {
       const settings = {} as { -readonly [K in keyof NonNullable<PlanOptions['circular']>]: NonNullable<PlanOptions['circular']>[K] };
       for (const key of ['startAngle', 'endAngle', 'tickCount'] as const) {
         if (layout[key] !== undefined) settings[key] = layout[key];
       }
       if (layout.style !== undefined) settings.gaugeStyle = layout.style;
+      if (layout.gaugeReadings !== undefined) settings.gaugeReadings = layout.gaugeReadings;
       calculation.circular = settings;
     }
     if (o.viewport) {
@@ -757,6 +1036,10 @@ if (layout) {
     const result = planner(plan as unknown as PlanSpec, calculation, ports);
     if (result.status === 'invalid') return result;
     let frame = result.frame;
+    if (type === 'treemap' && o.appearance?.points?.length) {
+      const ids = new Set(frame.observations.map(point => pointKey(point.id)));
+      if (o.appearance.points.some(style => !ids.has(pointKey(style)))) return invalid('UNKNOWN_POINT_STYLE_ID', 'options.appearance.points');
+    }
     const implicitGraphGroup = o.locale === 'es' && graphGroupData(safe) &&
       !safe.groups?.some(group => group.id === 'nodes') &&
       frame.legend.some(group => group.id === 'nodes');

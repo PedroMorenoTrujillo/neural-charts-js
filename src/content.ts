@@ -3,7 +3,7 @@ import type {ChartDiagnostic,ChartData,ChartOptions,ChartResult} from './types.j
 
 interface ContentContext {readonly family:PlanFrame['family'];readonly locale:'en'|'es';readonly defaultText:string;}
 export interface ChartTitleContext extends ContentContext {readonly description:string;}
-export interface ChartAxisLabelContext extends ContentContext {readonly axis:'x'|'y'|'secondaryY';readonly index:number;readonly tick:Readonly<{label:string;value?:number|string;type?:string}>;}
+export interface ChartAxisLabelContext extends ContentContext {readonly axis:'x'|'y'|'secondaryY';readonly valueAxisId?:string;readonly index:number;readonly tick:Readonly<{label:string;value?:number|string;type?:string}>;}
 export interface ChartDataLabelContext extends ContentContext {readonly index:number;readonly observation?:PlanObservation;readonly annotation?:NonNullable<PlanFrame['annotations']>[number];}
 export interface ChartLegendContext extends ContentContext {readonly id:string;readonly name:string;readonly color:string;readonly visible:boolean;}
 export interface ChartTooltipRow {

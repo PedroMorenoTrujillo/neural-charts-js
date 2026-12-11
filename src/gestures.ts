@@ -11,15 +11,17 @@ export function gestureIntent(state: PlanViewportState, bar: boolean, box: Reado
   if (state.axes === 'xy' || state.axes === axisY) { const f = clamp((y - box.top) / box.height); anchor[axisY] = positiveY ? f : 1 - f; delta[axisY] = -dy / box.height * (positiveY ? 1 : -1); }
   return { type: 'transform', factor, anchor, delta };
 }
-export function viewportInput(target: HTMLElement, get: () => Readonly<{ frame: PlanFrame; options: ChartOptions }>, commit: (intent: PlanViewportIntent, state: PlanViewportState) => void, start: () => void) {
+export function viewportInput(target: HTMLElement, get: () => Readonly<{ frame: PlanFrame; options: ChartOptions }>, commit: (intent: PlanViewportIntent, state: PlanViewportState) => void, start: () => void, onPreview: () => void) {
   const window = target.ownerDocument.defaultView!, points = new Map<number, Readonly<{ x: number; y: number }>>();
   let session: { state: PlanViewportState; box: { left: number; top: number; width: number; height: number }; x: number; y: number; distance: number; dx: number; dy: number; scale: number; bar: boolean } | undefined;
   let frameId = 0, wheelTimer = 0, suppress = false, disposed = false;
+  let transform: {x:number;y:number;dx:number;dy:number;sx:number;sy:number} | undefined;
   const viewportOptions = () => {
     const {options, frame} = get();
     return frame.viewport ? options.viewport : undefined;
   };
-  const previewNode = () => target.querySelector<SVGGElement>('[data-layer="geometry"]');
+  const previewLayers = () => target.querySelectorAll<SVGGElement>('[data-layer="geometry"], [data-layer="focus"]');
+  const pointAnnotations = () => target.querySelectorAll<SVGGElement>('[data-annotation-anchor]');
   function sample() {
     const touches = points.values(), a = touches.next().value;
     if (!a) return undefined;
@@ -31,18 +33,57 @@ export function viewportInput(target: HTMLElement, get: () => Readonly<{ frame: 
     const box = svg.getBoundingClientRect(), inset = plotBounds(frame, options), plot = frame.viewport.plot ?? { x: 0, y: 0, width: frame.width, height: frame.height }, sx = box.width / inset.width, sy = box.height / inset.height;
     const bounds = { left: box.left + (inset.left + plot.x) * sx, top: box.top + (inset.top + plot.y) * sy, width: plot.width * sx, height: plot.height * sy };
     if (bounds.width <= 0 || bounds.height <= 0) return false;
-    const transposed = frame.family === 'bar' || frame.family === 'vbp' || frame.ganttRows?.orientation === 'vertical';
+    const transposed = frame.family === 'bar' || frame.family === 'vbp' || frame.cartesianOrientation === 'horizontal' || frame.columnRangeOrientation === 'horizontal' || frame.ganttRows?.orientation === 'vertical';
     session = { state: frame.viewport, box: bounds, x, y, distance, dx: 0, dy: 0, scale: 1, bar: transposed }; start(); return true;
   }
   function preview(): void {
-    frameId = 0; const node = previewNode(), s = session; if (!node || !s) return;
-    const svg = target.querySelector('svg')!, rect = svg.getBoundingClientRect(), {frame, options} = get(), inset = plotBounds(frame, options), ratio = inset.width / rect.width;
+    frameId = 0;
+    const layers = previewLayers(), s = session;
+    if (!layers.length || !s) return;
+    const svg = target.querySelector('svg')!, rect = svg.getBoundingClientRect(), {frame, options} = get(), inset = plotBounds(frame, options);
+    if (!rect.width || !rect.height) return;
+    const rx = inset.width / rect.width, ry = inset.height / rect.height;
     const horizontal = s.state.axes === 'xy' || s.state.axes === (s.bar ? 'y' : 'x'), vertical = s.state.axes === 'xy' || s.state.axes === (s.bar ? 'x' : 'y');
-    const x = (s.x - rect.left) * ratio - inset.left, y = (s.y - rect.top) * ratio - inset.top, sx = horizontal ? s.scale : 1, sy = vertical ? s.scale : 1;
-    node.setAttribute('transform', `translate(${horizontal ? s.dx * ratio : 0},${vertical ? s.dy * ratio : 0}) translate(${x},${y}) scale(${sx},${sy}) translate(${-x},${-y})`);
+    const x = (s.x - rect.left) * rx - inset.left, y = (s.y - rect.top) * ry - inset.top, sx = horizontal ? s.scale : 1, sy = vertical ? s.scale : 1;
+    const dx = horizontal ? s.dx * rx : 0, dy = vertical ? s.dy * ry : 0;
+    transform = {x,y,dx,dy,sx,sy};
+    const matrix = `translate(${dx},${dy}) translate(${x},${y}) scale(${sx},${sy}) translate(${-x},${-y})`;
+    for (const layer of layers) layer.setAttribute('transform', matrix);
+    if (options.annotations?.length) {
+      const plot = s.state.plot ?? {x:0,y:0,width:frame.width,height:frame.height};
+      for (const annotation of pointAnnotations()) {
+        const anchor = frame.observations[Number(annotation.getAttribute('data-annotation-anchor'))];
+        const position = anchor && previewPosition(anchor);
+        if (!anchor || !position) continue;
+        // Move the entire callout with its datum while keeping its text and stroke size.
+        annotation.setAttribute('transform', `translate(${position.x - anchor.x},${position.y - anchor.y})`);
+        if (position.x < plot.x || position.x > plot.x + plot.width ||
+          position.y < plot.y || position.y > plot.y + plot.height) annotation.setAttribute('visibility', 'hidden');
+        else annotation.removeAttribute('visibility');
+      }
+    }
+    onPreview();
   }
   function queue(): void { if (!frameId) frameId = window.requestAnimationFrame(preview); }
-  function clear(): void { if (frameId) window.cancelAnimationFrame(frameId); if (wheelTimer) window.clearTimeout(wheelTimer); frameId = wheelTimer = 0; previewNode()?.removeAttribute('transform'); }
+  function clear(): void {
+    if (frameId) window.cancelAnimationFrame(frameId);
+    if (wheelTimer) window.clearTimeout(wheelTimer);
+    frameId = wheelTimer = 0;
+    for (const layer of previewLayers()) layer.removeAttribute('transform');
+    if (transform) {
+      transform = undefined;
+      for (const annotation of pointAnnotations()) {
+        annotation.removeAttribute('transform');
+        annotation.removeAttribute('visibility');
+      }
+      if (!disposed) onPreview();
+    }
+  }
+  function previewPosition(position: Readonly<{x:number;y:number}>) {
+    if (!transform) return undefined;
+    const {x,y,dx,dy,sx,sy} = transform;
+    return {x:x + dx + (position.x - x) * sx, y:y + dy + (position.y - y) * sy};
+  }
   function releasePointer(id: number): void {
     if (target.hasPointerCapture(id)) target.releasePointerCapture(id);
   }
@@ -101,5 +142,5 @@ export function viewportInput(target: HTMLElement, get: () => Readonly<{ frame: 
     [target, 'wheel', wheel, {passive: false}],
     [target, 'click', consumeClick, true],
   ]);
-  return { cancel, active: () => !!session, destroy() { disposed = true; cancel(); removeListeners(); } };
+  return { cancel, previewPosition, active: () => !!session, destroy() { disposed = true; cancel(); removeListeners(); } };
 }

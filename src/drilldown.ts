@@ -18,6 +18,8 @@ export interface ChartDrilldownOptions {
   /** Common defaults. A node may replace any top-level option. */
   readonly chart?: ChartOptions;
   readonly nodes?: Readonly<Record<string, ChartOptions>>;
+  /** Open a linked node on point click or keyboard activation. Defaults to the separate detail button. */
+  readonly activation?: 'point' | 'button';
 }
 
 export interface ChartDrilldownNavigation {
@@ -64,9 +66,12 @@ function prepare(
   try { options = snapshot(options, false, previous?.options); }
   catch { return invalid('INVALID_DRILLDOWN_OPTIONS'); }
 
-  if (!plainOptions(options) || Object.keys(options).some(key => key !== 'chart' && key !== 'nodes')
+  if (!plainOptions(options) || Object.keys(options).some(key => key !== 'chart' && key !== 'nodes' && key !== 'activation')
     || options.chart !== undefined && !plainOptions(options.chart)
-    || options.nodes !== undefined && !plainOptions(options.nodes)) return invalid('INVALID_DRILLDOWN_OPTIONS');
+    || options.nodes !== undefined && !plainOptions(options.nodes)
+    || options.activation !== undefined && options.activation !== 'point' && options.activation !== 'button') {
+    return invalid('INVALID_DRILLDOWN_OPTIONS');
+  }
   const common = validateOptions(options.chart ?? {});
   if (common.status === 'invalid') return common;
 
@@ -172,6 +177,7 @@ export function createChartDrilldown(
     backButton.textContent = spanish ? 'Volver' : 'Back';
     enterButton.textContent = spanish ? 'Ver detalle' : 'View detail';
     backButton.disabled = state.trail.length <= 1;
+    enterButton.hidden = graph.options.activation === 'point';
     const picked = selection();
     enterButton.disabled = !picked || drilldownDestination(state, picked) === undefined;
   }
@@ -218,6 +224,9 @@ export function createChartDrilldown(
           if (applied.selectedPoints !== undefined) applyInteraction({ ...applied, selectedPoints: ids });
           updateNavigation();
         },
+        onPointActivate: ({ id }) => {
+          if (accept() && graph.options.activation === 'point') enterPoint(id);
+        },
         onHiddenSeriesChange: ids => {
           if (!accept() || !applyInteraction({ ...applied, hiddenSeriesIds: ids })) return;
           saveView();
@@ -252,12 +261,16 @@ export function createChartDrilldown(
     settings.onNavigationChange?.(result.value);
     return true;
   }
-  function enter(): boolean {
+  function enterPoint(id: ChartPointId): boolean {
     if (destroyed) return false;
-    const picked = selection();
-    if (!picked || !drilldownDestination(state, picked)) return false;
+    const picked = { ...drilldownGeneration(state), datumId: id };
+    if (!drilldownDestination(state, picked)) return false;
     saveView();
     return navigate(enterDrilldown(state, picked));
+  }
+  function enter(): boolean {
+    const picked = selection();
+    return picked ? enterPoint(picked.datumId) : false;
   }
   function back(): boolean {
     if (destroyed || state.trail.length <= 1) return false;

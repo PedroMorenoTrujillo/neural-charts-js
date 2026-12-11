@@ -25,6 +25,14 @@ test('Axis insets account for formatter width and honor explicit single-line bud
   assert.equal(plotInsets('column', 'vertical', { layout: { stacking: 'percent' }, formatting: { number: compact } }).left, 60);
 });
 
+test('A mixed chart reserves only the requested space for secondary labels', () => {
+  const rightInset = secondaryY => plotInsets('mixed', 'vertical', {axes: {secondaryY}}).right;
+  assert.equal(rightInset({title: 'On time (%)', numberFormat: {suffix: ' %'}}), 152);
+  assert.equal(rightInset({
+    title: 'On time (%)', numberFormat: {suffix: ' %'}, labels: {maxLines: 1, maxCharacters: 5},
+  }), 80);
+});
+
 test('Rotated text, time captions and row labels reserve their plot boundaries', () => {
   const horizontal = plotInsets('bullet', 'horizontal', {
     axes: { x: { title: 'Teams', titleStyle: { fontSize: 16 }, labels: { style: { fontSize: 18 } } } },

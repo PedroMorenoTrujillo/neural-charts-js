@@ -530,6 +530,31 @@ try {
   await root.getByRole('tooltip').waitFor({ state: 'hidden' });
   await page.evaluate(() => chart.destroy());
   assert.equal(await root.count(), 0);
+
+  const ganttStatus = await page.evaluate(() => {
+    const day = 86_400_000;
+    window.edits = [];
+    window.dragStates = [];
+    const result = web.createChart(document.querySelector('#host'), {
+      type: 'gantt', axes: {x: {type: 'time', domain: [0, 10 * day]}},
+      tasks: [{id: 'task', label: 'Task', start: 2 * day, end: 4 * day}],
+    }, {viewport: {axes: 'x'}, gantt: {editing: {move: true, step: day}}}, {
+      instanceId: 'gantt-callbacks',
+      onGanttTaskEdit: edit => edits.push(edit),
+      onGanttDrag: drag => dragStates.push(drag),
+    });
+    if (result.status === 'ok') window.gantt = result.value;
+    return result;
+  });
+  assert.equal(ganttStatus.status, 'ok', JSON.stringify(ganttStatus.diagnostic));
+  await root.press('Home');
+  await root.press('Enter');
+  await root.locator('[data-gantt-edit="move"]').press('ArrowRight');
+  const edits = await page.evaluate(() => window.edits);
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0].taskId, 'task');
+  assert.equal(edits[0].next.start, 3 * 86_400_000);
+  await page.evaluate(() => gantt.destroy());
   assert.deepEqual(errors, []);
   await writeCoverage();
   console.log('Chromium · original-data pagination, responsive legend, synchronous mount validation, atomic rejection and teardown');

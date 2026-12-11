@@ -12,11 +12,12 @@ function cachedFormatter<T>(cache: Map<string, T>, key: string, create: () => T)
   cache.set(key, formatter);
   return formatter;
 }
-export function valueFormatter(options:ChartOptions,axis?:'primary'|'secondary'):(value:number)=>string {
+export function valueFormatter(options:ChartOptions,axis?:'primary'|'secondary',valueAxisId?:string):(value:number)=>string {
   // Percentage stacks have a normalized primary tick domain but retain raw
   // observation values. Their tick formatter must not turn original money or
   // measurements into percentages in tooltips/data labels.
-  const override=axis==='secondary'?options.axes?.secondaryY?.numberFormat:options.layout?.stacking==='percent'?undefined:options.axes?.y?.numberFormat;
+  const override=valueAxisId!==undefined?options.axes?.additionalY?.find(axis=>axis.id===valueAxisId)?.numberFormat
+    :axis==='secondary'?options.axes?.secondaryY?.numberFormat:options.layout?.stacking==='percent'?undefined:options.axes?.y?.numberFormat;
   return numberFormatter(options, override);
 }
 /** UTC is explicit so server and browser agree regardless of machine timezone. */

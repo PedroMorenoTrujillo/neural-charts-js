@@ -2,7 +2,7 @@ import type {PlanBar, PlanCircle, PlanCommand, PlanFrame, PlanObservation} from 
 
 type FocusShape = {tag:'rect' | 'circle' | 'polygon' | 'path'; attributes:Record<string, number | string>};
 
-export function observationShape(o: PlanObservation, bar?: PlanBar, circle?: PlanCircle): FocusShape | undefined {
+export function observationShape(o: PlanObservation, bar?: PlanBar, circle?: PlanCircle, sectorOffset = 0): FocusShape | undefined {
   if (bar && bar.width > 0 && bar.height > 0) return {
     tag:'rect', attributes:{x:bar.x, y:bar.y, width:bar.width, height:bar.height},
   };
@@ -18,7 +18,8 @@ export function observationShape(o: PlanObservation, bar?: PlanBar, circle?: Pla
     tag:'path', attributes:{d:hit.polygons.map(vertices => 'M' + vertices.map(({x,y}) => x + ',' + y).join('L') + 'Z').join('')},
   };
   if (hit?.type === 'sector') {
-    const {cx, cy, radius, innerRadius, start, end} = hit;
+    const {cx, cy, radius, innerRadius} = hit;
+    const start = hit.start + sectorOffset, end = hit.end + sectorOffset;
     const circle = 2 * Math.PI;
     const span = Math.abs(end - start) >= circle - 1e-12 ? circle : ((end - start) % circle + circle) % circle;
     if (!(span > 0 && radius > innerRadius)) return;
@@ -74,7 +75,7 @@ export function intervalLabelBounds(frame: PlanFrame, minimumWidth = -Infinity, 
 }
 
 type ObservationDetail =
-  | {type: 'range'; top: number; bottom: number}
+  | {type: 'range'; top: number; bottom: number; horizontal?:boolean}
   | {type: 'stroke'; commands: readonly PlanCommand[]; filled?: readonly PlanCommand[]; circles?: readonly PlanCircle[]};
 
 function directionalDetails(frame: PlanFrame) {
@@ -161,6 +162,8 @@ export function observationDetails(frame: PlanFrame) {
   if (frame.family === 'vector' || frame.family === 'windbarb') return directionalDetails(frame);
   if (frame.family === 'lollipop' || frame.family === 'dumbbell' || frame.family === 'item') return stemDetails(frame);
   if (frame.family === 'errorbar') return errorbarDetails(frame);
+  if (frame.mixedErrorbars) return (point: PlanObservation): ObservationDetail | undefined =>
+    point.errorbar ? {type:'stroke',commands:point.errorbar.commands} : undefined;
   if (frame.family === 'gantt') {
     const commands = frame.series[0]?.nodeCommands;
     const milestones = new Map<string, ObservationDetail>();
@@ -199,16 +202,18 @@ export function observationDetails(frame: PlanFrame) {
         // The observation and both edges share the same projected x.
         for (const command of commands) {
           if (command.type !== 'M' && command.type !== 'L' && command.type !== 'Q') continue;
-          const {x, y} = command, bounds = byX.get(x);
+          const horizontal = frame.cartesianOrientation === 'horizontal';
+          const category = horizontal ? command.y : command.x, extent = horizontal ? command.x : command.y;
+          const bounds = byX.get(category);
           if (bounds?.type === 'range') {
-            bounds.top = Math.min(bounds.top, y);
-            bounds.bottom = Math.max(bounds.bottom, y);
+            bounds.top = Math.min(bounds.top, extent);
+            bounds.bottom = Math.max(bounds.bottom, extent);
           } else {
-            byX.set(x, {type:'range', top:y, bottom:y});
+            byX.set(category, {type:'range',top:extent,bottom:extent,horizontal});
           }
         }
       }
     }
-    return byX.get(point.x);
+    return byX.get(frame.cartesianOrientation === 'horizontal' ? point.y : point.x);
   };
 }

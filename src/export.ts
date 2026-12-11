@@ -9,6 +9,8 @@ import { plotSize, svgNamespace } from './svg.js';
 import { describeChartData } from './table.js';
 import {ownContent} from './content.js';
 import {hexPaint} from './text-contrast.js';
+import {validHeatmapImage} from './heatmap-backdrop.js';
+import {csvCell} from './csv-cell.js';
 
 export interface SvgRenderOptions extends SvgExportOptions { readonly instanceId: string; readonly ports?: ChartPlanningPorts; }
 export interface CsvExportOptions { readonly delimiter?: ',' | ';'; readonly bom?: boolean; }
@@ -43,16 +45,11 @@ export function renderSvgWith(planner:ChartPlanner,data:ChartData,options:ChartO
 export function exportChartCsv(data: ChartData, options: CsvExportOptions = {}): ChartResult<string> {
   if (!options || options.delimiter !== undefined && options.delimiter !== ',' && options.delimiter !== ';' || options.bom !== undefined && typeof options.bom !== 'boolean') return invalid('INVALID_CSV_OPTIONS');
   const result = describeChartData(data); if (result.status === 'invalid') return result;
-  const cell = (value: string): string => {
-    // Spreadsheet formula injection is not enabled by quoting alone. Preserve real signed numbers.
-    const safe = /^[\s]*[=+@\-\t\r]/.test(value) && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value) ? "'" + value : value;
-    return '"' + safe.replace(/"/g, '""') + '"';
-  };
-  return { status: 'ok', value: (options.bom ? '\ufeff' : '') + [result.value.columns, ...result.value.rows].map(row => row.map(cell).join(options.delimiter ?? ',')).join('\r\n') + '\r\n' };
+  return { status: 'ok', value: (options.bom ? '\ufeff' : '') + [result.value.columns, ...result.value.rows].map(row => row.map(csvCell).join(options.delimiter ?? ',')).join('\r\n') + '\r\n' };
 }
 
 /** Canvas is used only as an export rasterizer; interactive charts remain SVG. */
-const exportElements = /* @__PURE__ */ new Set(['svg', 'g', 'title', 'desc', 'defs', 'clipPath', 'path', 'rect', 'circle', 'polygon', 'text', 'tspan', 'linearGradient', 'stop', 'pattern', 'mask']);
+const exportElements = /* @__PURE__ */ new Set(['svg', 'g', 'title', 'desc', 'defs', 'clipPath', 'path', 'rect', 'circle', 'polygon', 'text', 'tspan', 'linearGradient', 'radialGradient', 'stop', 'pattern', 'mask', 'filter', 'feMorphology', 'feGaussianBlur', 'image']);
 export function rasterizeChartSvg(svg: string, document: Document, settings: PngExportOptions = {}): Promise<Blob> {
   return rasterize(svg, document, settings, 'png', image => image);
 }
@@ -70,7 +67,8 @@ function rasterize<T>(svg: string, document: Document, settings: PngExportOption
     const element = new win.DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
     // The element allowlist also excludes parser errors and active content.
     const invalidElement = (node: Element) => node.namespaceURI !== svgNamespace || !exportElements.has(node.localName) ||
-      [...node.attributes].some(a => /^on/i.test(a.name) || /(?:href|src)$/i.test(a.name) && !a.value.startsWith('#') ||
+      [...node.attributes].some(a => /^on/i.test(a.name) || /(?:href|src)$/i.test(a.name) && !a.value.startsWith('#') &&
+        !(node.localName==='image' && a.name==='href' && validHeatmapImage(a.value)) ||
         /@import|url\(/i.test(a.value.replace(/url\(\s*['"]?#[\w:.-]+['"]?\s*\)/gi, '')));
     if (element.localName !== 'svg' || invalidElement(element) || [...element.querySelectorAll('*')].some(invalidElement)) {
       throw Error('SELF_CONTAINED_SVG_REQUIRED');

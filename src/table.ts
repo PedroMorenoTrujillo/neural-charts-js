@@ -1,13 +1,13 @@
-import type { ChartData, ChartResult } from './types.js';
+import type { ChartData, ChartGaugeReading, ChartResult } from './types.js';
 import { snapshot, invalid } from './planning.js';
-import { messages } from './locale.js';
+import { messages, type ChartMessages } from './locale.js';
 export interface ChartDataTable { readonly columns: readonly string[]; readonly rows: readonly (readonly string[])[]; readonly totalRows?: number; }
 export interface ChartTablePage { readonly offset?: number; readonly limit: number; }
 type SourceRow = {series: string; value: Record<string, unknown>; visible: boolean};
 type SourceModel = {rows: SourceRow[]; keys: string[]};
 const sourceModels = new WeakMap<object, Map<string, SourceModel>>();
 /** Original source values, including nulls and hidden series. No projected geometry. */
-export function describeChartData(data: ChartData, hidden: readonly string[] = [], locale: 'en' | 'es' = 'en', page?: ChartTablePage): ChartResult<ChartDataTable> {
+export function describeChartData(data: ChartData, hidden: readonly string[] = [], locale: 'en' | 'es' = 'en', page?: ChartTablePage, messageOverrides?: ChartMessages): ChartResult<ChartDataTable> {
   try {
     const requested = page === undefined ? undefined : snapshot(page), offset = requested?.offset ?? 0;
     if (page !== undefined && (!requested || typeof requested !== 'object' || Array.isArray(requested))) return invalid('INVALID_TABLE_PAGE', 'page');
@@ -42,6 +42,12 @@ export function describeChartData(data: ChartData, hidden: readonly string[] = [
       for (const value of series.data) rows.push({ series: name, value, visible });
     }
     if (Array.isArray(source.data)) for (const p of source.data as Record<string, unknown>[]) rows.push({ series: '', value: p, visible: !hiddenIds.has(String(p.id)) });
+    if (source.type === 'gauge' && Array.isArray(source.readings)) for (const reading of source.readings as readonly ChartGaugeReading[]) {
+      if (!reading || typeof reading !== 'object' || !Array.isArray(reading.domain) || reading.domain.length !== 2) return invalid('INVALID_DATA', 'data.readings');
+      const {id, label, value, domain, unit, target} = reading;
+      rows.push({series: String(label ?? id), value: {id, value, min: domain[0], max: domain[1],
+        ...(unit !== undefined ? {unit} : {}), ...(target?.value !== undefined ? {target:target.value} : {})}, visible: !hiddenIds.has(String(id))});
+    }
     for (const key of ['samples', 'words', 'nodes', 'links', 'sets', 'groups']) if (Array.isArray(source[key])) {
       const add = (values: readonly unknown[], group: string): void => values.forEach((value, i) => {
         if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -66,7 +72,7 @@ export function describeChartData(data: ChartData, hidden: readonly string[] = [
     model = {rows, keys: [...names]}; if (models.size >= 2) models.delete(models.keys().next().value!); models.set(hiddenKey, model); sourceModels.set(source, models);
     }
     const {rows, keys} = model;
-    const labels = messages(locale), text = (v: unknown) => v === null || v === undefined ? labels.missing : typeof v === 'object' ? JSON.stringify(v) : String(v);
+    const labels = messages(locale, messageOverrides), text = (v: unknown) => v === null || v === undefined ? labels.missing : typeof v === 'object' ? JSON.stringify(v) : String(v);
     const sourceAxes = source.axes as Readonly<Record<string, unknown>> | undefined;
     const axisLabels: { name: string; value: (row: Record<string, unknown>) => string }[] = [];
     for (const key of ['x', 'y']) {

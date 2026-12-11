@@ -8,11 +8,13 @@ import {createGanttDensePainter} from './gantt-dense-layer.js';
 import type {SvgPathResources} from './svg.js';
 import { samePoint, pointKey, pointKeyParts } from './identity.js';
 import { describeChartData } from './table.js';
+import { heatmapRasterBar, heatmapRasterCell } from './heatmap-raster.js';
 import { measureBrowserWords } from './browser-text.js';
 import { isCartesianFamily } from './capabilities.js';
 import { dateFormatter, displayNumber, formatTimeDuration, numberFormatter, valueFormatter } from './format.js';
+import {ganttSymbolDescription} from './gantt-label-symbol.js';
 import {resolveResponsive} from './responsive.js';
-import {pointColors, pointStyleError, seriesStyles} from './series-style.js';
+import {dumbbellEndpoint, gradientStyleError, pointColors, pointStyleError, seriesStyles} from './series-style.js';
 import {serializeChartExport} from './export-layout.js';
 import { themeTokens } from './theme.js';
 import { headingStyle, systemFontFamily } from './text-style.js';
@@ -22,8 +24,10 @@ import { coreVersion } from './core-version.js';
 import { detailPosition } from './tooltip.js';
 import { exportChartCsv, rasterizeChartJpeg, rasterizeChartSvg, type PdfExportOptions, type PngExportOptions } from './export.js';
 import { viewportInput } from './gestures.js';
+import { createAxisZoom } from './axis-zoom.js';
 import { createGanttNavigator } from './gantt-navigator.js';
 import { createGanttEditor } from './gantt-edit.js';
+import { createNetworkEditor } from './network-editor.js';
 import { bindListeners } from './listeners.js';
 import { chartMotion } from './animation.js';
 import type { ChartSyncChannel } from './synchronization.js';
@@ -36,6 +40,8 @@ import {ensureChartStyles} from './styles.js';
 import {intervalLabelBounds, markerFocusShape, observationBars, observationCircles, observationDetails, observationShape} from './observation-shape.js';
 import {prepareContinuousHover} from './continuous-hover.js';
 import {horizontalViewportScroll, viewportZoomLevel} from './viewport-scroll.js';
+import {plotActivation} from './plot-activation.js';
+import {withChartCss} from './css-chart-style.js';
 
 const exactPointerFamilies = new Set(['pie', 'donut', 'variablepie', 'sunburst', 'heatmap', 'tilemap', 'treemap', 'flame']);
 const zoomButtons = [ChartToolbarAction.ZoomIn, ChartToolbarAction.ZoomOut, ChartToolbarAction.ResetZoom] as const;
@@ -46,12 +52,30 @@ const viewportActions = {
 
 } as const satisfies Record<string, PlanViewportIntent>;
 
-export function createChart(host: HTMLElement, initialData: ChartData, initialOptions: ChartOptions, mount: ChartMountOptions): ChartResult<ChartController> { return createChartWithPlanner(planDefaultChart, host, initialData, initialOptions, mount); }
-export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement, initialData: ChartData, initialOptions: ChartOptions, mount: ChartMountOptions): ChartResult<ChartController> {
+interface ChartOwnerFeatures {
+  readonly networkEditor?: typeof createNetworkEditor;
+  readonly ganttEditor?: typeof createGanttEditor;
+  readonly ganttNavigator?: typeof createGanttNavigator;
+  readonly ganttPainter?: typeof createGanttDensePainter;
+  readonly loadGanttSchedule?: () => Promise<typeof import('./gantt-pdf.js')>;
+  readonly heatmapBar?: typeof heatmapRasterBar;
+  readonly heatmapCell?: typeof heatmapRasterCell;
+  readonly wordMeasurements?: typeof measureBrowserWords;
+}
+
+export function createChart(host: HTMLElement, initialData: ChartData, initialOptions: ChartOptions, mount: ChartMountOptions): ChartResult<ChartController> {
+  return createChartWithPlanner(planDefaultChart, host, initialData, initialOptions, mount, {
+    networkEditor: createNetworkEditor, ganttEditor: createGanttEditor, ganttNavigator: createGanttNavigator,
+    ganttPainter: createGanttDensePainter, heatmapBar: heatmapRasterBar, heatmapCell: heatmapRasterCell,
+    loadGanttSchedule: () => import('./gantt-pdf.js'),
+    wordMeasurements: measureBrowserWords,
+  });
+}
+export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement, initialData: ChartData, initialOptions: ChartOptions, mount: ChartMountOptions, features: ChartOwnerFeatures = {}): ChartResult<ChartController> {
   try {
     const descriptors = Object.getOwnPropertyDescriptors(mount);
     if (Object.entries(descriptors).some(([key, d]) => {
-      if (!Object.hasOwn(d, 'value') || !['instanceId', 'content', 'onPointActivate', 'onHiddenSeriesChange', 'onSelectionChange', 'onViewportChange', 'onDiagnostic', 'synchronization'].includes(key)) return true;
+      if (!Object.hasOwn(d, 'value') || !['instanceId', 'content', 'onPointActivate', 'onPlotActivate', 'onHiddenSeriesChange', 'onSelectionChange', 'onViewportChange', 'onGanttTaskEdit', 'onGanttDrag', 'onNetworkNodeEdit', 'onDiagnostic', 'synchronization'].includes(key)) return true;
       if(key==='content')return false;
       return key === 'synchronization' ? !d.value || typeof d.value.join !== 'function' : key !== 'instanceId' && typeof d.value !== 'function';
     })) return invalid('INVALID_MOUNT_OPTIONS');
@@ -97,9 +121,11 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   let seriesDescriptions = new Map<string, string>(), pointDescriptions = new Map<string, string>();
   let styles: ReturnType<typeof seriesStyles> = new Map(), colorsByPoint = pointColors({});
   let tableData: ChartData | undefined, tableHidden = '', tableLocale: ChartOptions['locale'];
+  let tableMessages: ChartOptions['messages'];
   let tablePage: ((delta: number) => void) | undefined;
   let renderedPaths = new Map<readonly import('@neural-charts/core').PlanCommand[], SVGPathElement[]>();
   let hidden: readonly string[] = [], selection: readonly ChartPointId[] = [], active: ChartPointId | undefined, viewportControlled = false;
+  let activeMissing: number | undefined;
   let pinned: ChartPointId | undefined, lastAnimationRevision: number | undefined;
   const index = new Map<number, Map<number, number[]>>();
   const observationIndices = new Map<string, number>();
@@ -153,6 +179,8 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   plotRegion.append(drawing, scrollbar, ganttColumns);
   let ganttNavigator: ReturnType<typeof createGanttNavigator> | undefined;
   let ganttEditor: ReturnType<typeof createGanttEditor> | undefined;
+  let networkEditor: ReturnType<typeof createNetworkEditor> | undefined;
+  let axisZoom: ReturnType<typeof createAxisZoom> | undefined;
   let scroll: ReturnType<typeof horizontalViewportScroll>, scrollFrame = 0;
   let firstGanttRow = 0, ganttScrollFrame = 0;
   let downloadToolbar: HTMLDivElement | undefined;
@@ -203,11 +231,12 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const resources: SvgPathResources = new Map();
     const targets:ChartSvgContentTargets|undefined=content?.axisLabel?.render||content?.dataLabel?.render?new Map():undefined;
     let dense: ReturnType<typeof createGanttDensePainter>;
+    const ganttPainter = features.ganttPainter;
     const parser = new win.DOMParser(), parsed = parser.parseFromString(chartSvg(frame, options, id, undefined, [], resources,content,targets,colorsByPoint,
-      (...args) => (dense ??= createGanttDensePainter(doc, frame))?.paint(...args) ?? false), 'image/svg+xml');
+      ganttPainter ? (...args) => (dense ??= ganttPainter(doc, frame))?.paint(...args) ?? false : undefined), 'image/svg+xml');
     if(destroyed)return;
     if (parsed.querySelector('parsererror')) throw Error('INVALID_SERIALIZED_SVG');
-    const next = doc.importNode(parsed.documentElement, true), paths = new Map<readonly import('@neural-charts/core').PlanCommand[], SVGPathElement[]>();
+    const next = doc.adoptNode(parsed.documentElement), paths = new Map<readonly import('@neural-charts/core').PlanCommand[], SVGPathElement[]>();
     if (dense) next.querySelector('[data-nc-gantt-raster]')?.append(dense.canvas);
     // Keep the accessible SVG name without showing a native title over the data tooltip.
     const svgTitle = next.firstElementChild!;
@@ -230,7 +259,9 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       if (resource.reusable) { const same = paths.get(resource.commands) ?? []; same.push(target); paths.set(resource.commands, same); }
     }
     ganttEditor?.beforeDraw();
+    const axisFocused = drawing.contains(doc.activeElement) && doc.activeElement?.hasAttribute('data-axis-zoom');
     domContent?.clear(['axisLabel','dataLabel']);renderedPaths = paths; drawing.replaceChildren(next);
+    if (axisFocused) next.querySelector<SVGRectElement>('[data-axis-zoom][tabindex]')?.focus({preventScroll:true});
     const marks = next.querySelector('[data-layer="marks"]');
     focusLayer = marks ? svgElement('g', {'data-layer': 'focus', 'pointer-events': 'none'}) : undefined;
     if (focusLayer) marks!.append(focusLayer);
@@ -243,6 +274,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     return node;
   }
   function focusShape(o: PlanObservation) {
+    if (frame.heatmapLayout?.raster && features.heatmapBar) return observationShape(o,features.heatmapBar(frame,o));
     if (focusFrame !== frame) {
       focusBySeries.clear();
       focusFrame = frame;
@@ -264,7 +296,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     }
     const circle = geometry.circles.get(pointId);
     const style = styles.get(seriesId);
-    if (frame.family === 'scatter' && circle && style) {
+    if ((frame.family === 'scatter' || frame.mixedNumeric) && circle && style) {
       return markerFocusShape(circle.cx, circle.cy, style.markerRadius ?? circle.radius, style.marker);
     }
     return observationShape(o, intervalFocus?.get(seriesId)?.get(pointId) ?? geometry.bars.get(pointId), circle);
@@ -275,15 +307,15 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     layer.replaceChildren();
     const activePoint = point(), {family} = frame;
     if (activePoint && options.tooltip?.crosshair && isCartesianFamily(family)) {
-      const d = family === 'bar' || family === 'vbp'
+      const d = family === 'bar' || family === 'vbp' || frame.cartesianOrientation === 'horizontal' || frame.columnRangeOrientation === 'horizontal'
         ? `M0,${activePoint.y} H${frame.width}` : `M${activePoint.x},0 V${frame.height}`;
       layer.append(svgElement('path', {
         'data-crosshair': '', d, stroke: options.theme === 'dark' ? '#8596ad' : '#718299', 'stroke-dasharray': '3 4',
       }));
     }
     const chosen = new Set(selection.map(pointKey));
-    if (options.gantt?.editing && !ganttEditor) {
-      ganttEditor = createGanttEditor(drawing,
+    if (options.gantt?.editing && !ganttEditor && features.ganttEditor) {
+      ganttEditor = features.ganttEditor(drawing,
         () => ({frame, options: options.gantt?.editing, resources: data.type === 'gantt' ? data.resources : undefined,
           svg: plotElement(), inset, locale: options.locale, keyboard: options.accessibility?.keyboard !== false}),
         locate,
@@ -309,14 +341,14 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       const surface = themeTokens(options).background;
       const detail = focusDetail?.(o);
       if (detail?.type === 'range') {
-        const {top, bottom} = detail;
+        const {top, bottom, horizontal} = detail;
         if (top !== bottom) {
-          const line = {x1:o.x, x2:o.x, y1:top, y2:bottom};
+          const line = horizontal ? {x1:top,x2:bottom,y1:o.y,y2:o.y} : {x1:o.x,x2:o.x,y1:top,y2:bottom};
           layer.append(svgElement('line', {...line, stroke:surface, 'stroke-width':5}));
           layer.append(svgElement('line', {...line, 'data-range-focus':'', stroke:paint, 'stroke-width':2.5}));
         }
-        for (const y of top === bottom ? [top] : [top, bottom]) {
-          layer.append(svgElement('circle', {cx:o.x, cy:y, r:5, fill:surface, stroke:paint, 'stroke-width':2.5}));
+        for (const edge of top === bottom ? [top] : [top, bottom]) {
+          layer.append(svgElement('circle', {cx:horizontal?edge:o.x,cy:horizontal?o.y:edge,r:5,fill:surface,stroke:paint,'stroke-width':2.5}));
         }
       } else if (detail?.type === 'stroke') {
         if (detail.commands.length) {
@@ -327,8 +359,13 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
         if (detail.filled?.length) {
           layer.append(svgElement('path', {d:pathData(detail.filled), fill:paint, stroke:surface, 'stroke-width':1.5, 'paint-order':'stroke'}));
         }
+        const markers = family === 'dumbbell' ? styles.get(o.id.seriesId)?.dumbbellMarkers : undefined;
         for (const circle of detail.circles ?? []) {
-          layer.append(svgElement('circle', {cx:circle.cx, cy:circle.cy, r:circle.radius, fill:surface, stroke:paint, 'stroke-width':2.5}));
+          if (markers) {
+            const endpoint = dumbbellEndpoint(circle, frame, o), marker = markers[endpoint];
+            const {tag, attributes} = markerFocusShape(circle.cx, circle.cy, (marker?.radius ?? circle.radius) + 2, marker?.shape);
+            layer.append(svgElement(tag, {...attributes, 'data-dumbbell-focus':endpoint, fill:'none', stroke:paint, 'stroke-width':2.5}));
+          } else layer.append(svgElement('circle', {cx:circle.cx, cy:circle.cy, r:circle.radius, fill:surface, stroke:paint, 'stroke-width':2.5}));
         }
       } else if (shape) {
         layer.append(svgElement(shape.tag, {...shape.attributes, fill: commands ? 'none' : surface,
@@ -356,18 +393,34 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const layout = options.appearance?.dataLabelLayout;
     if (layout !== 'all' && layout !== 'truncate') pruneLabels(plotElement()!);
   }
+  function missingDetail() {
+    const layout = frame.heatmapLayout;
+    const cell = activeMissing === undefined ? undefined : frame.heatmapData?.[activeMissing];
+    if (!cell?.painted || cell.value !== null || !layout) return;
+    const column = layout.columns[cell.column], row = layout.rows[cell.row];
+    if (column && row) return {cell, x: (column.from + column.to) / 2, y: (row.from + row.to) / 2};
+  }
   function showDetail(announce = false): void {
-    const labels = messages(options.locale);
+    const labels = messages(options.locale, options.messages);
     if (!options.tooltip?.pinnable || options.tooltip.enabled === false || pinned && !observationIndices.has(pointKey(pinned))) pinned = undefined;
     const o = pinned ? observationForKey(pointKey(pinned)) : point();
-    detail.hidden = !o || options.tooltip?.enabled === false;
-    const showPin = !detail.hidden && options.tooltip?.pinnable === true;
+    const missing = o ? undefined : missingDetail();
+    detail.hidden = (!o && !missing) || options.tooltip?.enabled === false;
+    const showPin = !!o && !detail.hidden && options.tooltip?.pinnable === true;
     if (!showPin && doc.activeElement === pin) root.focus({preventScroll:true});
     pin.hidden = !showPin;
     pin.textContent = pinned ? labels.unpin : labels.pin;
     pin.setAttribute('aria-pressed', String(!!pinned));
     detail.setAttribute('role', pinned ? 'region' : 'tooltip');
-    if (!o) { releaseContent(detail);status.textContent = frame.observations.length ? '' : labels.empty; return; }
+    if (missing && !detail.hidden) {
+      const {columnLabel, rowLabel} = missing.cell;
+      const text = `${columnLabel} · ${rowLabel}\n${labels.missing}`;
+      renderContent(detail, 'tooltip', undefined, text);
+      if (announce) status.textContent = text;
+      placeDetail(missing);
+      return;
+    }
+    if (!o) { releaseContent(detail);status.textContent = hasVisibleChartData() ? '' : labels.empty; return; }
     const peers = o.group && options.tooltip?.content === 'shared' ? observationGroups.get(o.group.key) : undefined;
     const rows: ChartTooltipRow[] | undefined = peers?.length ? peers.map(point => ({
       seriesId: point.id.seriesId,
@@ -386,8 +439,12 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       o.xValue !== undefined && Math.abs(o.xValue) <= 8.64e15 && o.label === new Date(o.xValue).toISOString()
       ? dateFormatter(options)(o.xValue) : o.label;
     const selected = selection.some(id => samePoint(id, o.id));
-    const text = rows ? label + '\n' + rows.map(row => row.name + ': ' + (row.point ? pointMeasurements(row.point) + financialMeasurements(row.point) : labels.missing)).join('\n')
+    const description = rows ? label + '\n' + rows.map(row => row.name + ': ' + (row.point ? pointMeasurements(row.point) + financialMeasurements(row.point) : labels.missing)).join('\n')
       : observationText(o, label) + (o.percentage !== undefined ? ' (' + displayNumber(o.percentage) + '%)' : '') + (selected ? ' · ' + labels.selected : '') + financialMeasurements(o);
+    let text = description;
+    for (const annotation of options.annotations ?? []) {
+      if (annotation.shape === 'flag' && samePoint(o.id,annotation.point)) text += '\n' + (annotation.details ?? annotation.text);
+    }
     const context:ChartTooltipContext|undefined=content?.tooltip?Object.freeze({family:frame.family,locale:options.locale??'en',defaultText:text,observation:o,points:Object.freeze(peers?[...peers]:[o]),...(rows ? {rows: Object.freeze(rows.map(row => Object.freeze(row)))} : {}),selected}):undefined;
     const portable=context?contentText(content,'tooltip',context):text;
     if(destroyed)return;
@@ -402,7 +459,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     }
     if (!detail.hidden) placeDetail(o);
   }
-  function placeDetail(o: PlanObservation): void {
+  function placeDetail(o: Pick<PlanObservation, 'x' | 'y'>): void {
     const tooltip = options.tooltip;
     const below = tooltip?.placement === 'below';
     detail.style.position = below ? 'relative' : 'absolute';
@@ -442,12 +499,20 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     }
     const width = plot.right - plot.left, height = plot.bottom - plot.top;
     if (width <= 0 || height <= 0) { detail.style.visibility = 'hidden'; return; }
+    const preview = gestures?.previewPosition(o);
+    const anchor = preview ?? o;
+    const anchorX = x + anchor.x * sx, anchorY = y + anchor.y * sy;
+    if (preview && tooltip?.placement !== 'docked' &&
+      (anchorX < plot.left || anchorX > plot.right || anchorY < plot.top || anchorY > plot.bottom)) {
+      detail.style.visibility = 'hidden';
+      return;
+    }
     detail.style.visibility = '';
     detail.style.maxWidth = Math.min(tooltip?.maxWidth ?? 320, width) + 'px';
     detail.style.padding = width < 36 || height < 32 ? '0' : '6px 8px';
     detail.style.maxHeight = Math.min(tooltip?.maxHeight ?? height, height) + 'px';
     const bounds = detail.getBoundingClientRect();
-    const position = detailPosition(x + o.x * sx, y + o.y * sy, bounds.width, bounds.height, plot, options.tooltip?.placement === 'docked');
+    const position = detailPosition(anchorX, anchorY, bounds.width, bounds.height, plot, tooltip?.placement === 'docked');
     const interactive = pinned || position.height < bounds.height || detail.scrollHeight > detail.clientHeight;
     detail.style.left = position.left - outer.left - root.clientLeft + 'px';
     detail.style.top = position.top - outer.top - root.clientTop + 'px';
@@ -456,8 +521,13 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (interactive) detail.tabIndex = 0; else detail.removeAttribute('tabindex');
   }
   function pointMeasurements(o: PlanObservation): string {
-    const labels = messages(options.locale), format = valueFormatter(options, o.valueAxis);
+    const labels = messages(options.locale, options.messages), format = valueFormatter(options, o.valueAxis, o.valueAxisId);
     const range = (low: number, high: number) => format(low) + ' – ' + format(high);
+    const reading = frame.gaugeComposition?.readings.find(entry => entry.id === o.id.seriesId);
+    if (reading) {
+      const withUnit = (value: number) => format(value) + (reading.unit ? ' ' + reading.unit : '');
+      return withUnit(o.value) + (reading.target ? measurement(reading.target.label ?? labels.target, reading.target.value, withUnit) : '');
+    }
     if (o.event) {
       const coordinate = o.event.type === 'time' ? dateFormatter(options)(o.event.coordinate) : displayNumber(o.event.coordinate);
       return coordinate + (o.event.description ? '\n' + o.event.description : '');
@@ -466,9 +536,11 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       const {type, start, end, completed, duration} = o.interval;
       const coordinate = type === 'time' ? dateFormatter(options) : displayNumber;
       const task = o.gantt;
+      const icon = task ? ganttSymbolDescription(options.gantt?.labels, task.id) : undefined;
       const dependencies = task?.dependencies.length ? measurement(labels.predecessors,
         task.dependencies.map(id => ganttTaskLabels?.get(id) ?? id).join(', '), displayNumber) : '';
-      if (task?.milestone) return labels.milestone + ': ' + coordinate(start) + dependencies;
+      const symbolLabel = icon ? '\n' + icon : '';
+      if (task?.milestone) return labels.milestone + ': ' + coordinate(start) + dependencies + symbolLabel;
       const displayDuration = type !== 'time' ? format(duration) :
         task && options.formatting?.date?.second
           ? numberFormatter(options, {style: 'unit', unit: 'second', maximumFractionDigits: 3})(duration / 1000)
@@ -477,7 +549,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
         + measurement(labels.intervalStart, start, coordinate)
         + measurement(labels.intervalEnd, end, coordinate)
         + (completed == null ? '' : measurement(labels.completed, displayNumber(completed * 100) + '%', displayNumber))
-        + (o.flame ? measurement(labels.selfDuration, o.flame.selfDuration, format) : '') + dependencies;
+        + (o.flame ? measurement(labels.selfDuration, o.flame.selfDuration, format) : '') + dependencies + symbolLabel;
     }
     if (o.minimumValue !== undefined && o.maximumValue !== undefined && o.medianValue !== undefined) {
       return range(o.minimumValue, o.maximumValue) + measurement(labels.median, o.medianValue, format)
@@ -492,18 +564,43 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     }
     if (o.lowValue !== undefined && o.highValue !== undefined) return range(o.lowValue, o.highValue);
     const value = format(o.value);
+    if (o.treemap && (o.treemap.color || o.treemap.colorValue !== undefined)) {
+      const axis = options.colorAxis as ChartOptions<'treemap'>['colorAxis'];
+      const metric = o.treemap.colorValue;
+      return value + '\n' + (axis?.title || labels.treemapColor) + ': ' +
+        (metric == null ? labels.missing : numberFormatter(options, axis?.numberFormat)(metric));
+    }
+    if (o.stellar?.type === 'slice') return displayNumber(o.value) + measurement(labels.stellarShare,
+      numberFormatter(options, {style:'percent', maximumFractionDigits:1})(o.stellar.share), displayNumber);
+    if (o.stellar?.type === 'bubble') {
+      const angular = numberFormatter(options, {maximumFractionDigits:2})(o.stellar.angle) + '°';
+      const colorAxis = options.colorAxis as ChartOptions<'stellar'>['colorAxis'];
+      const number = options.formatting?.number;
+      const unit = options.unit && !number?.suffix && (!number?.style || number.style === 'decimal') ? ' ' + options.unit : '';
+      return labels.stellarDistance + ': ' + value + unit + measurement(labels.stellarAngle, angular, displayNumber)
+        + measurement(labels.size, o.sizeValue ?? 0, displayNumber)
+        + (o.stellar.colorValue === undefined ? '' : measurement(colorAxis?.title || labels.treemapColor,
+          o.stellar.colorValue, numberFormatter(options, colorAxis?.numberFormat)));
+    }
     if (o.sizeValue !== undefined) return value + (o.xValue === undefined ? '' : measurement('X', o.xValue, displayNumber))
       + measurement(labels.size, o.sizeValue, displayNumber);
     if (o.bullet && o.bullet.target !== undefined && o.bullet.type === 'measure') return value + measurement(labels.target, o.bullet.target, format);
     if (o.vector) return value + measurement('ΔX', o.vector.dx, displayNumber) + measurement('ΔY', o.vector.dy, displayNumber);
     if (o.wind && o.wind.direction !== null) return value + measurement(labels.windDirection, displayNumber(o.wind.direction) + '°', displayNumber);
     if (o.contour) return value + '\n' + labels.samples + ': ' + o.contour.sourceValues.map(format).join(' · ');
+    if (o.intervalColumn) {
+      const bounds=numberFormatter(options,options.axes?.x?.numberFormat);
+      return value+measurement(labels.intervalStart,o.intervalColumn.start,bounds)+measurement(labels.intervalEnd,o.intervalColumn.end,bounds);
+    }
+    if (frame.mixedNumeric && o.xValue !== undefined) {
+      return value + measurement(options.axes?.x?.title ?? 'X', o.xValue, numberFormatter(options, options.axes?.x?.numberFormat));
+    }
     return value;
   }
   function financialMeasurements(observation: PlanObservation): string {
     const financial = observation.financial;
     if (!financial) return '';
-    const labels = messages(options.locale), format = valueFormatter(options, observation.valueAxis);
+    const labels = messages(options.locale, options.messages), format = valueFormatter(options, observation.valueAxis, observation.valueAxisId);
     let detail = '';
     for (const field of ['open', 'high', 'low', 'close'] as const) detail += measurement(labels[field], financial[field], format);
     if (financial.volume !== undefined) {
@@ -521,21 +618,21 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     return '\n' + name + ': ' + (value === null ? '—' : typeof value === 'string' ? value : format(Number(value)));
   }
   function rawTable(): void {
-    const labels = messages(options.locale);
+    const labels = messages(options.locale, options.messages);
     const captionText = (options.title ?? labels.chart) + ' — ' + labels.originals;
     const hiddenKey = JSON.stringify(hidden);
-    if (tableData === data && tableHidden === hiddenKey && tableLocale === options.locale && (tablePage || !table.open)) {
+    if (tableData === data && tableHidden === hiddenKey && tableLocale === options.locale && tableMessages === options.messages && (tablePage || !table.open)) {
       const caption = table.querySelector('caption'); if (caption) caption.textContent = captionText;
       return;
     }
-    tableData = data; tableHidden = hiddenKey; tableLocale = options.locale;
+    tableData = data; tableHidden = hiddenKey; tableLocale = options.locale; tableMessages = options.messages;
     tablePage = undefined;
     const summary = table.querySelector('summary') ?? element('summary'); summary.textContent = labels.table;
     for (const child of [...table.children]) if (child !== summary) child.remove(); if (summary.parentElement !== table) table.append(summary);
     if (!table.open) return;
     const body = element('div'), t = element('table'), caption = t.createCaption();
     caption.textContent = captionText; body.append(t); table.append(body);
-    const model = describeChartData(data, hidden, options.locale, {offset: 0, limit: 100}); if (model.status === 'invalid') return;
+    const model = describeChartData(data, hidden, options.locale, {offset: 0, limit: 100}, options.messages); if (model.status === 'invalid') return;
     const total = model.value.totalRows ?? model.value.rows.length, tr = t.createTHead().insertRow();
     for (const name of model.value.columns) { const th = element('th'); th.scope = 'col'; th.textContent = name; tr.append(th); }
     // Keep every original value, but format and mount only the requested page.
@@ -545,7 +642,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     pager.append(previous, label, next);
     body.append(pager);
     function renderPage(): void { tbody.replaceChildren(); const start = page * 100;
-      const current = page === 0 ? model : describeChartData(data, hidden, options.locale, {offset: start, limit: 100}); if (current.status === 'invalid') return;
+      const current = page === 0 ? model : describeChartData(data, hidden, options.locale, {offset: start, limit: 100}, options.messages); if (current.status === 'invalid') return;
       for (const row of current.value.rows) { const tr = tbody.insertRow(); for (const value of row) tr.insertCell().textContent = value; }
       const focused = doc.activeElement === previous ? previous : doc.activeElement === next ? next : undefined;
       previous.disabled = page === 0;
@@ -560,16 +657,18 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   }
   function tableToggled(): void { if (!destroyed && table.open) rawTable(); }
   let directViewportChange = false;
+  const hasVisibleChartData = () => frame.observations.length > 0 ||
+    !!frame.mixedNumeric && frame.series.some(series => !!series.areaCommands?.length || !!series.commands?.length) ||
+    !!options.drawings?.length && drawing.querySelector('[data-chart-drawings]') !== null;
   function paint(changed: boolean, rangeBefore?: readonly [number, number], rowScrollChanged = false): void {
-    const labels = messages(options.locale);
+    const labels = messages(options.locale, options.messages);
     if(root.isConnected)ensureChartStyles(host);
-    status.style.cssText = frame.observations.length ? help.style.cssText : visibleStatusStyle;
     const current = doc.activeElement;
     const focused = current instanceof win.HTMLButtonElement && root.contains(current) ? current : null;
     const tokens = themeTokens(options); root.style.background = tokens.background; detail.style.background = options.tooltip?.background ?? tokens.background; root.style.color = tokens.foreground; detail.style.color = options.tooltip?.foreground ?? tokens.foreground; root.style.setProperty('--nc-focus', tokens.focus); root.dir = options.direction ?? 'ltr';
-    root.lang = options.locale ?? 'en';
+    root.lang = options.messagesLocale ?? options.locale ?? 'en';
     root.style.width = options.width === undefined ? '100%' : options.width + 'px'; root.style.maxWidth = '100%';
-    const scrollable = !!(options.appearance?.minPlotWidth || options.gantt?.columns?.length ||
+    const scrollable = !!(options.appearance?.minPlotWidth || options.gantt?.columns?.length || frame.additionalYAxes?.length ||
       parallelPlotWidth(frame.parallel?.axes.length ?? 0, options));
     drawing.style.overflowX = scrollable ? 'auto' : '';
     const rows = frame.ganttRows;
@@ -617,7 +716,41 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     legend.style.maxBlockSize = legendHeight !== undefined ? legendHeight + 'px' : scrollLegend ? '12rem' : '';
     legend.style.overflowY = scrollLegend ? 'auto' : '';
     if (position === 'top' || side && position === 'left') chartArea.prepend(legend); else chartArea.append(legend);
-    help.textContent = options.accessibility?.keyboard === false ? '' : labels.help;
+    const networkKeys = options.networkEditing !== undefined && options.accessibility?.keyboard !== false;
+    const networkHelp = options.locale === 'es'
+      ? 'Para mover el nodo activo, pulsa Alt y Mayús junto con una flecha.'
+      : 'To move the active node, press Alt and Shift with an arrow key.';
+    help.textContent = options.accessibility?.keyboard === false ? '' : networkKeys ? labels.help + ' ' + networkHelp : labels.help;
+    if (networkKeys) root.setAttribute('aria-keyshortcuts', 'Alt+Shift+ArrowUp Alt+Shift+ArrowDown Alt+Shift+ArrowLeft Alt+Shift+ArrowRight');
+    else root.removeAttribute('aria-keyshortcuts');
+    if (options.networkEditing && !networkEditor && features.networkEditor) {
+      networkEditor = features.networkEditor(drawing, () => {
+        const svg = plotElement();
+        return data.type === 'networkgraph' && svg ? {data,frame,svg,inset} : undefined;
+      }, () => {
+        gestures?.cancel();
+        motion.cancel();
+        detail.hidden = true;
+        releaseContent(detail);
+        root.focus({preventScroll:true});
+      }, edit => {
+        if (mount.onNetworkNodeEdit) mount.onNetworkNodeEdit(edit);
+        else root.dispatchEvent(new win.CustomEvent('neural-network-node-edit', {detail:edit,bubbles:true,composed:true}));
+      });
+    } else if (!options.networkEditing && networkEditor) {
+      networkEditor.destroy();
+      networkEditor = undefined;
+    }
+    if (options.viewport?.axisZoom && !axisZoom) {
+      axisZoom=createAxisZoom(drawing,()=>frame.viewport,()=>{
+        gestures?.cancel();
+        motion.cancel();
+        if(!pinned){detail.hidden=true;releaseContent(detail);}
+      },applyAxisViewport);
+    } else if (!options.viewport?.axisZoom && axisZoom) {
+      axisZoom.destroy();
+      axisZoom=undefined;
+    }
     const heading=options.title??labels.chart,titleModel=content?.title?titleContext(frame,options.locale,options.title??frame.title):undefined,titleText=titleModel?contentText(content,'title',titleModel):heading;
     if(destroyed)return;
     renderContent(title,'title',titleModel,titleText);
@@ -626,12 +759,15 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     root.tabIndex = options.accessibility?.keyboard === false ? -1 : 0;
     description.id = id + '-description'; root.setAttribute('aria-describedby', [description.textContent ? description.id : '', help.textContent ? help.id : ''].filter(Boolean).join(' '));
     const drawingKey = JSON.stringify([
-      options.unit, options.theme, options.direction, options.themeTokens, options.locale,
+      options.unit, options.theme, options.direction, options.themeTokens, options.locale, options.messagesLocale, options.messages,
       options.width, options.height, options.formatting, options.layout, options.appearance,
       options.axes, options.colorAxis, options.referenceBandStyles, options.referenceLabels,
-      options.referenceStyles, options.annotations,
+      options.referenceStyles, options.annotations, options.drawings,
+      options.viewport?.axisZoom, options.accessibility?.keyboard,
+      options.tooltip?.showMissing === true && options.tooltip.enabled !== false,
     ]);
     if (changed || drawingKey !== lastDrawing) { draw(); lastDrawing = drawingKey; }
+    status.style.cssText = hasVisibleChartData() ? help.style.cssText : visibleStatusStyle;
     if(destroyed)return;
     const svg = plotElement();
     if (svg) {
@@ -660,6 +796,8 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       if(destroyed)return;
       if(!item.visible)b.style.textDecoration='line-through';
       const mark=element('span'),custom=styles.get(item.id);mark.textContent=(custom?.marker==='square'?'■':custom?.marker==='diamond'?'◆':custom?.marker==='triangle'?'▲':custom?.dash==='dotted'?'┈':custom?.dash==='dashed'?'┄':'━')+' ';mark.setAttribute('aria-hidden','true');mark.style.color=seriesColor(item.id,item.color);
+      const layer = frame.mixedNumeric?.series.find(series => series.id === item.id)?.type;
+      if (layer && layer !== 'line' && !custom?.marker) mark.textContent = layer === 'scatter' ? '● ' : '■ ';
       if(custom?.pattern&&custom.pattern!=='none'){mark.textContent='';mark.style.cssText='display:inline-block;width:14px;height:12px;margin-inline-end:5px;border:1px solid currentColor';mark.style.backgroundColor=custom.color??item.color;mark.style.backgroundImage=custom.pattern==='dots'?'radial-gradient(white 1px,transparent 1px)':custom.pattern==='crosshatch'?'repeating-linear-gradient(45deg,transparent 0 3px,white 3px 4px),repeating-linear-gradient(-45deg,transparent 0 3px,white 3px 4px)':'repeating-linear-gradient(135deg,transparent 0 3px,white 3px 4px)';mark.style.backgroundSize='8px 8px';}
       if (!custom?.pattern && (frame.family === 'line' || frame.family === 'spline')) {
         const index = frame.legend.indexOf(item);
@@ -696,8 +834,8 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     }
     legend.style.gap=options.legend?.itemSpacing===undefined?'8px 16px':options.legend.itemSpacing+'px';
     paintToolbar(labels);
-    if (options.gantt?.navigator && !ganttNavigator) {
-      ganttNavigator = createGanttNavigator(doc, value => {
+    if (options.gantt?.navigator && !ganttNavigator && features.ganttNavigator) {
+      ganttNavigator = features.ganttNavigator(doc, value => {
         const result = proposeViewport(value, true);
         if (result.status === 'invalid') mount.onDiagnostic?.(result.diagnostic);
       });
@@ -708,8 +846,8 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       if (!navigatorVisible && ganttNavigator.root.contains(current)) root.focus({preventScroll: true});
       ganttNavigator.root.hidden = !navigatorVisible;
     }
-    scroll = !navigatorVisible && frame.viewport && options.viewport?.pan !== false
-      ? horizontalViewportScroll(frame.viewport, frame.family === 'bar' || frame.family === 'vbp' || frame.ganttRows?.orientation === 'vertical')
+    scroll = !navigatorVisible && frame.viewport && options.viewport && options.viewport.pan !== false
+      ? horizontalViewportScroll(frame.viewport, frame.family === 'bar' || frame.family === 'vbp' || frame.cartesianOrientation === 'horizontal' || frame.columnRangeOrientation === 'horizontal' || frame.ganttRows?.orientation === 'vertical')
       : undefined;
     if (scrollbar === current && !scroll) root.focus({preventScroll:true});
     scrollbar.hidden = !scroll;
@@ -751,6 +889,8 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   function performCommit(nextData: ChartData, nextOptions: ChartOptions,nextContent?:ChartContentPorts,replaceContent=false,retainEditWindow=false,ownedViewportChange=false): ChartResult<number> {
     if (destroyed) return invalid('DESTROYED');
     ganttEditor?.cancel();
+    networkEditor?.cancel();
+    axisZoom?.cancel();
     if (gestures?.active()) gestures.cancel();
     const checked = ownedViewportChange ? {status: 'ok' as const, value: nextOptions} : validateOptions(nextOptions);
     if (checked.status === 'invalid') return checked;
@@ -759,6 +899,10 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (!next || typeof next !== 'object' || Array.isArray(next)) return invalid('INVALID_DATA', 'data');
     let applied = checked.value;
     const viewport = applied.viewport;
+    if (retainEditWindow && options.networkEditing && applied.networkEditing && viewport?.axes === 'xy' && viewport.value === undefined &&
+        data.type === 'networkgraph' && next.type === 'networkgraph' && frame.viewport) {
+      applied = {...applied,viewport:{...viewport,value:frame.viewport.value}};
+    }
     if (retainEditWindow && options.gantt?.editing && applied.gantt?.editing && viewport?.axes === 'x' && viewport.value === undefined &&
         data.type === 'gantt' && next.type === 'gantt' && next.axes?.x?.type === data.axes.x.type &&
         next.axes.x.domain?.[0] === data.axes.x.domain?.[0] && next.axes.x.domain?.[1] === data.axes.x.domain?.[1]) {
@@ -769,13 +913,18 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       }
     }
     const resolved=resolveResponsive(applied,measureHost()),effective=resolved===applied?{status:'ok' as const,value:applied}:validateOptions(resolved);if(effective.status==='invalid')return effective;
-    const o = effective.value;
+    const o = withChartCss(host, effective.value, next.type);
     const pointError = pointStyleError(next, o);
     if (pointError) return invalid(pointError, 'options.appearance.points');
+    if (gradientStyleError(next, o)) return invalid('FILL_GRADIENT_UNSUPPORTED_FOR_TYPE', 'options.appearance.series');
     const dimensions = size(o, next);
     const requestedRow = next.type === 'gantt' ? firstGanttRow : 0;
+    const measureWords = features.wordMeasurements;
     const prepareFrame = (hiddenIds: readonly string[]) =>
-      planWithValidatedOptions(planner, next, o, dimensions, hiddenIds, { measureWords: requests => measureBrowserWords(doc, requests) }, requestedRow);
+      planWithValidatedOptions(planner, next, o, dimensions, hiddenIds, {
+        ...(measureWords ? {measureWords: (requests: Parameters<typeof measureWords>[1]) => measureWords(doc, requests)} : {}),
+        includeContinuousPlot: !!mount.onPlotActivate,
+      }, requestedRow);
     if (o.gantt !== describedGantt) {
       describedGantt = o.gantt;
       const description = JSON.stringify(o.gantt);
@@ -813,6 +962,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if(contentChanged){domContent?.destroy();domContent=undefined;content=prepared;contentReference=requestedContent;lastDrawing='';}contentErrors.clear();
     const replayed = options.animation?.revision !== o.animation?.revision && o.animation?.revision !== undefined;
     if (next !== data || replayed) pinned = undefined;
+    if (dataChanged || replayed || !o.tooltip?.showMissing || o.tooltip.enabled === false) activeMissing = undefined;
     if (replayed) { active = undefined; selection = []; }
     if (frame?.ganttTasks !== owned.ganttTasks) ganttTaskLabels = owned.ganttTasks ? new Map(owned.ganttTasks.map(task => [task.id, task.label])) : undefined;
     data = next; baseOptions = applied; options = o; hidden = Object.freeze([...h]); frame = owned; lastGeometry = geometry; revision++;
@@ -852,7 +1002,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       if (!series) navigationSeries.set(o.id.seriesId, series = []);
       seriesRanks[i] = series.length;
       series.push(o);
-      if (!regionHit && frame.family !== 'contour' && frame.family !== 'gantt') {
+      if (!regionHit && frame.family !== 'contour' && frame.family !== 'gantt' && !frame.heatmapLayout?.raster) {
         const x = Math.floor(o.x / 32), y = Math.floor(o.y / 32);
         let row = index.get(x);
         if (!row) index.set(x, row = new Map());
@@ -874,18 +1024,19 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     }
     if(destroyed)return invalid('DESTROYED');
     if (dataChanged && options.accessibility?.announceDataChanges) {
-      const labels = messages(options.locale);
+      const labels = messages(options.locale, options.messages);
       status.textContent = labels.updated + frame.observations.length + labels.visibleObservations;
     }
     return { status: 'ok', value: revision };
   }
+  let observedWidth = measureHost();
   const first = commit(initialData, initialOptions); if (first.status === 'invalid') return first;
   viewportControlled = options.viewport?.value !== undefined;
   ensureChartStyles(host);host.append(root);
   pruneAutomaticLabels();
   motion.apply(options, true);
   try { channel = mount.synchronization?.join(value => { if (destroyed) return; const o = value ? observationForKey(pointKey(value.id)) ?? observationsBySyncKey.get(value.key) : undefined; active = o?.id; overlay(); showDetail(); }); }
-  catch { destroyed=true;domContent?.destroy();ganttEditor?.destroy();motion.destroy();root.remove();return invalid('INVALID_SYNCHRONIZATION'); }
+  catch { destroyed=true;domContent?.destroy();ganttEditor?.destroy();networkEditor?.destroy();axisZoom?.destroy();motion.destroy();root.remove();return invalid('INVALID_SYNCHRONIZATION'); }
   function proposeViewport(value: PlanViewportValue, validate: boolean): ChartResult<PlanViewportValue> {
     if (destroyed || !options.viewport || !frame.viewport) return invalid(destroyed ? 'DESTROYED' : 'VIEWPORT_UNAVAILABLE');
     const viewport = { ...options.viewport, value };
@@ -915,18 +1066,54 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     try { return applyViewport(intent, state); }
     finally { directViewportChange = previous; }
   }
-  gestures = viewportInput(drawing, () => ({ frame, options }), applyDirectViewport, () => { motion.cancel(); if (!pinned) {detail.hidden = true;releaseContent(detail);} });
+  function applyAxisViewport(intent:PlanViewportIntent,state:PlanViewportState):void {
+    const {x,y}=state.value;
+    const transformed=transformPlanViewport({...state,axes:'x',value:x===undefined?{}:{x}},intent);
+    if(transformed.status==='invalid'){mount.onDiagnostic?.(transformed.diagnostic);return;}
+    const viewport={...transformed.value,...(y===undefined?{}:{y})};
+    const previous=directViewportChange;
+    directViewportChange=true;
+    try {
+      const applied=proposeViewport(viewport,false);
+      if(applied.status==='invalid')mount.onDiagnostic?.(applied.diagnostic);
+    } finally {directViewportChange=previous;}
+  }
+  gestures = viewportInput(drawing, () => ({ frame, options }), applyDirectViewport, () => motion.cancel(), scrollDetail);
+  function plotPosition(event: MouseEvent) {
+    const box = plotElement()?.getBoundingClientRect();
+    if (!box?.width || !box.height) return;
+    return {
+      x: (event.clientX - box.left) * inset.width / box.width - inset.left,
+      y: (event.clientY - box.top) * inset.height / box.height - inset.top,
+    };
+  }
   function locate(e: PointerEvent, snapToSeries = false): PlanObservation | undefined {
-    const region = frame.family === 'venn' || frame.family === 'pictorial' || frame.family === 'gantt';
+    const region = frame.family === 'venn' || frame.family === 'pictorial' || frame.family === 'gantt' || frame.family === 'stellar';
     const target = e.target as Element;
     const observation = region ? null : target?.getAttribute?.('data-observation');
     if (observation != null) return frame.observations[Number(observation)];
+    if (frame.heatmapLayout?.raster) {
+      const index = rasterTarget(e);
+      const id = index === undefined ? undefined : frame.heatmapData?.[index]?.id;
+      return id === undefined ? undefined : observationForKey(pointKeyParts('cells', id));
+    }
+    if (frame.regression?.degrees) {
+      const fit = target?.getAttribute?.('data-regression-fit');
+      const position = fit ? plotPosition(e) : undefined;
+      if (!fit || !position) return;
+      let nearest: PlanObservation | undefined, distance = Infinity;
+      for (const point of navigationSeries.get(fit) ?? []) {
+        const squared = (point.x - position.x) ** 2 + (point.y - position.y) ** 2;
+        if (squared < distance) { nearest = point; distance = squared; }
+      }
+      return nearest;
+    }
     // A filled region uses its exact SVG target. Blank space is not a datum.
-    if (exactPointerFamilies.has(frame.family)) return;
-    const box = plotElement()!.getBoundingClientRect();
-    if (!box.width || !box.height) return;
-    const x = (e.clientX - box.left) * inset.width / box.width - inset.left, y = (e.clientY - box.top) * inset.height / box.height - inset.top;
-    if (region) {
+    if (frame.mixedNumeric || exactPointerFamilies.has(frame.family)) return;
+    const position = plotPosition(e);
+    if (!position) return;
+    const {x, y} = position;
+    if (region || (frame.family === 'radar' && regionHit)) {
       if (frame.family === 'gantt') regionHit ??= preparePlanRegionHit(frame);
       return regionHit?.query(x, y);
     }
@@ -966,22 +1153,41 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     return best;
   }
   function activate(o: PlanObservation, source: 'pointer' | 'keyboard'): void {
+    activeMissing = undefined;
     const event = Object.freeze({ id: o.id, observation: o, source, revision });
     const next = selection.some(id => samePoint(id, o.id)) ? undefined : o.id; active = next;
     const proposed = next ? Object.freeze([next]) : Object.freeze([]);
     if (options.selectedPoints === undefined) selection = proposed;
     refreshInteraction(true); mount.onSelectionChange?.(proposed); if (!destroyed) mount.onPointActivate?.(event);
   }
+  function rasterTarget(event: MouseEvent): number | undefined {
+    if (!(event.target as Element | null)?.hasAttribute?.('data-heatmap-raster')) return;
+    const position = plotPosition(event);
+    if (position) return features.heatmapCell?.(frame, position);
+  }
+  function missingTarget(event: MouseEvent): number | undefined {
+    if (!options.tooltip?.showMissing || options.tooltip.enabled === false || frame.family !== 'heatmap') return;
+    const index = frame.heatmapLayout?.raster ? rasterTarget(event) : (event.target as Element | null)?.getAttribute?.('data-heatmap-missing');
+    if (index == null) return;
+    const value = Number(index), cell = frame.heatmapData?.[value];
+    if (Number.isSafeInteger(value) && cell?.painted && cell.value === null) return value;
+  }
   const move = (e: PointerEvent) => {
-    if (e.pointerType === 'touch' || destroyed || gestures?.active()) return;
-    const next = locate(e, true)?.id;
-    if (next === active || samePoint(active, next)) return;
+    if (e.pointerType === 'touch' || destroyed || gestures?.active() || networkEditor?.active()) return;
+    const missing = missingTarget(e);
+    const next = missing === undefined ? locate(e, true)?.id : undefined;
+    if (missing === activeMissing && (next === active || samePoint(active, next))) return;
+    activeMissing = missing;
     active = next;
     refreshInteraction();
   };
   const leave = (event: PointerEvent) => {
     if (event.relatedTarget instanceof win.Node && detail.contains(event.relatedTarget)) return;
-    if (!gestures?.active() && doc.activeElement !== root) { active = selection[0]; refreshInteraction(); }
+    if (!gestures?.active() && !networkEditor?.active() && (activeMissing !== undefined || doc.activeElement !== root)) {
+      activeMissing = undefined;
+      active = selection[0];
+      refreshInteraction();
+    }
   };
   const click = (event: MouseEvent) => {
     const target = (event.target as Element).closest<HTMLButtonElement>('button[data-action]');
@@ -1009,16 +1215,33 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       return;
     }
     if (!drawing.contains(event.target as Node)) return;
+    const missing = missingTarget(event);
+    if (missing !== undefined) {
+      activeMissing = missing;
+      active = pinned = undefined;
+      refreshInteraction(true);
+      return;
+    }
+    activeMissing = undefined;
     const o = locate(event as PointerEvent);
     if (o) { activate(o, 'pointer'); return; }
+    const position = mount.onPlotActivate && event.detail > 0 ? plotPosition(event) : undefined;
+    const activation = position && plotActivation(frame, position.x, position.y, revision);
     const hadSelection = selection.length > 0;
     active = pinned = undefined;
     if (options.selectedPoints === undefined) selection = [];
     refreshInteraction(true);
     if (hadSelection && !destroyed) mount.onSelectionChange?.(Object.freeze([]));
+    if (activation && !destroyed) mount.onPlotActivate?.(activation);
   };
   const key = (event: KeyboardEvent) => {
+    if (event.key === 'Escape' && networkEditor?.active()) {
+      networkEditor.cancel();
+      event.preventDefault();
+      return;
+    }
     if (event.key === 'Escape' && event.target === detail && !pinned) {
+      activeMissing = undefined;
       active = undefined;
       root.focus({preventScroll: true});
       refreshInteraction(true);
@@ -1033,9 +1256,10 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       return;
     }
     if (options.accessibility?.keyboard === false) return;
-    if (event.target === root && frame.viewport && options.viewport?.pan !== false && event.shiftKey
+    if (event.target === root && networkEditor?.keyboard(event, point(), options.networkEditing?.keyboardStep ?? .02)) return;
+    if (event.target === root && frame.viewport && options.viewport && options.viewport.pan !== false && event.shiftKey
         && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
-      const bar = frame.family === 'bar' || frame.family === 'vbp' || frame.ganttRows?.orientation === 'vertical';
+      const bar = frame.family === 'bar' || frame.family === 'vbp' || frame.cartesianOrientation === 'horizontal' || frame.columnRangeOrientation === 'horizontal' || frame.ganttRows?.orientation === 'vertical';
       const horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
       const axis = horizontal === bar ? 'y' : 'x';
       if (frame.viewport.axes !== 'xy' && frame.viewport.axes !== axis) return;
@@ -1052,8 +1276,9 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     }
     if (event.target !== root || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'Escape', 'Enter', ' '].includes(event.key)) return;
     event.preventDefault(); const observations = frame.observations;
-    if (event.key === 'Escape') { gestures?.cancel(); active = undefined; refreshInteraction(true); return; }
+    if (event.key === 'Escape') { gestures?.cancel(); activeMissing = active = undefined; refreshInteraction(true); return; }
     if (event.key === 'Enter' || event.key === ' ') { const o = point(); if (o) activate(o, 'keyboard'); return; }
+    activeMissing = undefined;
     const previous = point(), global = !previous || ['pie', 'donut', 'variablepie', 'sunburst', 'radialbar', 'polar', 'gauge', 'treemap', 'heatmap'].includes(frame.family), series = global ? observations : navigationSeries.get(previous.id.seriesId) ?? [];
     if ((event.key === 'Home' || event.key === 'End') && event.ctrlKey) active = (event.key === 'Home' ? observations[0] : observations[observations.length - 1])?.id;
     else if (frame.family !== 'gantt' && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
@@ -1082,7 +1307,8 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   function scrollDetail(): void {
     if (detail.hidden) return;
     const o = pinned ? observationForKey(pointKey(pinned)) : point();
-    if (o) placeDetail(o);
+    const anchor = o ?? missingDetail();
+    if (anchor) placeDetail(anchor);
   }
   function scrollGantt(): void {
     if (ganttScrollFrame || destroyed || !frame.ganttRows) return;
@@ -1132,7 +1358,6 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   ]);
   win.addEventListener('scroll', scrollDetail, passive);
   win.addEventListener('resize', scrollDetail, passive);
-  let observedWidth = measureHost();
   const observer = new win.ResizeObserver(() => { const width = measureHost(); if (Math.abs(width - observedWidth) < .5) return; observedWidth = width; if (!raf && !destroyed) raf = win.requestAnimationFrame(() => { raf = 0; if (!destroyed) commitInteraction(); }); }); observer.observe(host);
   function serialize(settings: import('./export-layout.js').SvgExportOptions): string {
     if (destroyed) throw Error('DESTROYED');
@@ -1185,22 +1410,23 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   }
   function paintToolbar(labels: ReturnType<typeof messages>): void {
     const configured = options.toolbar?.actions ?? options.downloadMenu?.map(format => 'download-' + format) ?? [];
-    const separate = options.viewport?.zoom?.position === ChartZoomPosition.Below;
+    const viewport = frame.viewport ? options.viewport : undefined;
+    const separate = viewport?.zoom?.position === ChartZoomPosition.Below;
     const actions: string[] = [];
     let hasZoom = false;
     for (const action of configured) {
       if (action === ChartToolbarAction.Zoom || Object.hasOwn(viewportActions, action)) {
-        if (frame.viewport && !hasZoom) {
+        if (viewport && !hasZoom) {
           if (!separate) actions.push(ChartToolbarAction.Zoom);
           hasZoom = true;
         }
       } else actions.push(action);
     }
-    if (!hasZoom && frame.viewport && options.viewport?.controls !== false) {
+    if (!hasZoom && viewport && viewport.controls !== false) {
       if (!separate) actions.unshift(ChartToolbarAction.Zoom);
       hasZoom = true;
     }
-    const showSlider = hasZoom && options.viewport?.zoom?.showSlider === true;
+    const showSlider = hasZoom && viewport?.zoom?.showSlider === true;
     const focused = doc.activeElement as HTMLElement | null;
     const zoomFocused = focused !== null && zoomGroup?.contains(focused);
     if (zoomFocused && (!hasZoom || (!showSlider && focused === zoomSlider))) root.focus({preventScroll:true});
@@ -1284,10 +1510,11 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const pixelRatio = settings.pixelRatio ?? 2;
     const scope = settings.scope ?? options.gantt?.pdfScope ?? 'view';
     if (scope === 'schedule') {
-      if (destroyed || contentDepth || committing || data.type !== 'gantt') return Promise.reject(Error('GANTT_PDF_REQUIRES_SCHEDULE'));
+      const loadGanttSchedule = features.loadGanttSchedule;
+      if (destroyed || contentDepth || committing || data.type !== 'gantt' || !loadGanttSchedule) return Promise.reject(Error('GANTT_PDF_REQUIRES_SCHEDULE'));
       const source = data, presentation = options;
       return exportWithSignal(settings.signal, async signal => {
-        const {exportGanttSchedule} = await import('./gantt-pdf.js');
+        const {exportGanttSchedule} = await loadGanttSchedule();
         return exportGanttSchedule(doc, planner, source, presentation, id, {
           ...(!Object.hasOwn(settings, 'content') && content ? {content} : {}), ...settings, pixelRatio, signal,
         });
@@ -1334,6 +1561,6 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     exportCsv: settings => destroyed ? invalid('DESTROYED') : exportChartCsv(data, settings),
     exportPng,
     exportPdf,
-    destroy() { if (destroyed) return; destroyed = true;domContent?.destroy();domContent=undefined;content=undefined;contentReference=undefined;contentErrors.clear();tablePage = undefined; focusLayer = undefined; focusFrame = undefined; focusDetail = undefined; intervalFocus = undefined; focusBySeries.clear(); renderedPaths.clear(); gestures?.destroy(); ganttEditor?.destroy(); ganttEditor = undefined; motion.destroy(); channel?.leave(); exports.forEach(controller => controller.abort()); exports.clear(); observer.disconnect(); if (raf) win.cancelAnimationFrame(raf); if (scrollFrame) win.cancelAnimationFrame(scrollFrame); if (ganttScrollFrame) win.cancelAnimationFrame(ganttScrollFrame); removeListeners(); win.removeEventListener('scroll', scrollDetail); win.removeEventListener('resize', scrollDetail); clearInteractionIndices(); regionHit = undefined; seriesRanks = new Uint32Array(0); navigationGroups = [];root.remove();for(const element of [drawing,rowScroll,legend,detail,table,plotRegion,chartArea,root])element.replaceChildren();mount=Object.freeze({instanceId:id}); },
+    destroy() { if (destroyed) return; destroyed = true;domContent?.destroy();domContent=undefined;content=undefined;contentReference=undefined;contentErrors.clear();tablePage = undefined; focusLayer = undefined; focusFrame = undefined; focusDetail = undefined; intervalFocus = undefined; focusBySeries.clear(); renderedPaths.clear(); gestures?.destroy(); ganttEditor?.destroy(); ganttEditor = undefined; networkEditor?.destroy(); networkEditor = undefined; axisZoom?.destroy(); axisZoom = undefined; motion.destroy(); channel?.leave(); exports.forEach(controller => controller.abort()); exports.clear(); observer.disconnect(); if (raf) win.cancelAnimationFrame(raf); if (scrollFrame) win.cancelAnimationFrame(scrollFrame); if (ganttScrollFrame) win.cancelAnimationFrame(ganttScrollFrame); removeListeners(); win.removeEventListener('scroll', scrollDetail); win.removeEventListener('resize', scrollDetail); clearInteractionIndices(); regionHit = undefined; seriesRanks = new Uint32Array(0); navigationGroups = [];root.remove();for(const element of [drawing,rowScroll,legend,detail,table,plotRegion,chartArea,root])element.replaceChildren();mount=Object.freeze({instanceId:id}); },
   } };
 }

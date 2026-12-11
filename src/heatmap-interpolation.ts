@@ -4,16 +4,16 @@ import {hexChannels} from './text-contrast.js';
 type Bands = NonNullable<PlanFrame['heatmapLayout']>['columns'];
 
 /** Include the outer half cells by extending their original sample colors. */
-function spans(bands: Bands) {
+function spans(bands: Bands, centers?: readonly number[]) {
   const ordered = [...bands].sort((a, b) => a.from - b.from);
-  const center = (band: Bands[number]) => (band.from + band.to) / 2;
+  const center = (band: Bands[number]) => centers?.[band.index] ?? (band.from + band.to) / 2;
   return Array.from({length: ordered.length + 1}, (_, index) => {
     const first = ordered[Math.max(0, index - 1)]!;
     const last = ordered[Math.min(ordered.length - 1, index)]!;
     const start = index === 0 ? first.from : center(first);
     const end = index === ordered.length ? last.to : center(last);
     return {start, end, size: end - start, first: first.index, last: last.index};
-  });
+  }).filter(span => span.size > 0);
 }
 
 function extendedColor(samples: readonly (string | undefined)[], row: number, column: number, rows: number, columns: number): string {
@@ -62,7 +62,11 @@ function clipKnownCells(columns: Bands, rows: Bands, samples: readonly (string |
  * Draw continuous vertical gradients on the two sides of each strip. A
  * horizontal alpha ramp blends them to produce bilinear sRGB color.
  */
-export function heatmapInterpolation(frame: PlanFrame, id: string): string {
+export function heatmapInterpolation(
+  frame: Pick<PlanFrame,'height'|'width'|'heatmapLayout'|'heatmapData'>,
+  id: string,
+  centers?: Readonly<{x:readonly number[];y:readonly number[]}>,
+): string {
   const layout = frame.heatmapLayout, cells = frame.heatmapData;
   if (!layout || layout.status !== 'ready' || !cells || layout.knownCount < 2) return '';
   const {columnCount, rowCount} = layout;
@@ -97,7 +101,7 @@ export function heatmapInterpolation(frame: PlanFrame, id: string): string {
   };
   const parts: string[] = [], gradients: string[] = [];
   const gradientIds = new Map<string, string>();
-  const rows = spans(layout.rows);
+  const rows = spans(layout.rows, centers?.y);
   const ramp = id + '-ramp', mask = id + '-blend';
   let usesMask = false;
   const gradient = (positions: readonly number[], colors: readonly string[]): string => {
@@ -114,7 +118,7 @@ export function heatmapInterpolation(frame: PlanFrame, id: string): string {
     }
     return paint;
   };
-  for (const x of spans(layout.columns)) {
+  for (const x of spans(layout.columns, centers?.x)) {
     const positions: number[] = [], leftColors: string[] = [], rightColors: string[] = [];
     const drawStrip = () => {
       if (!positions.length) return;
