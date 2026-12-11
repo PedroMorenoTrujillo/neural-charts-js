@@ -604,7 +604,17 @@ With `tooltip.pinnable: true`, activate an observation and use the Pin detail co
 
 Import `createChartDrilldown` from `@neural-charts/web/drilldown`. Pass a root ID, nodes containing chart data and links keyed by source node, series ID and point ID. A link with a zero-valued point remains usable. Use `options.chart` for defaults and `options.nodes` for per-view overrides.
 
-The owner presents an explicit detail action after selection and keeps one chart mounted at a time. Going back restores the parent viewport, hidden series and focus. Call `exportSvg`, `exportPng` or `exportCsv` for the current view and call `destroy` when the host unmounts. `resolveChartDrilldownRoot` resolves the initial chart for server rendering. Angular consumers can use `NeuralChartDrilldown` from `@neural-charts/angular`.
+The default `activation: 'button'` presents a detail action after selection. Use `activation: 'point'` to open a linked node with a click, tap or Enter on its observation. Each mode keeps one chart mounted at a time. Going back restores the parent viewport, hidden series and focus. Call `exportSvg`, `exportPng` or `exportCsv` for the current view and call `destroy` when the host unmounts. `resolveChartDrilldownRoot` resolves the initial chart for server rendering. Angular consumers can use `NeuralChartDrilldown` from `@neural-charts/angular`.
+
+## Contours and dendrogram links
+
+For contours, set the exact threshold values in `layout.levels` and set `appearance.lineWidth` for the stroke. To implement interval and offset controls, keep the same level IDs and replace their values with a strictly increasing sequence. Set `appearance.contourShading: true` to add a smooth color field beneath the contour lines. Tooltips continue to expose the samples around each segment.
+
+On dendrograms, `layout.linkShape` accepts `'orthogonal'`, `'straight'` or `'curved'`. The default is orthogonal. The shape applies in either orientation and leaves merge heights and node positions intact.
+
+For flame charts, `layout.reversed: true` puts roots below descendants. Span IDs, the time axis and self duration stay the same when the rows are reversed.
+
+Use an annotation with `shape: 'flag'` to mark an event at a visible observation. Set `point.seriesId` and `point.pointId` to choose the anchor, `text` for the short marker and `details` for the tooltip. The same tooltip is available when exploring the anchored point by keyboard.
 
 ## Linked chart panels
 

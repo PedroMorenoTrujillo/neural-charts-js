@@ -236,7 +236,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       ganttPainter ? (...args) => (dense ??= ganttPainter(doc, frame))?.paint(...args) ?? false : undefined), 'image/svg+xml');
     if(destroyed)return;
     if (parsed.querySelector('parsererror')) throw Error('INVALID_SERIALIZED_SVG');
-    const next = doc.importNode(parsed.documentElement, true), paths = new Map<readonly import('@neural-charts/core').PlanCommand[], SVGPathElement[]>();
+    const next = doc.adoptNode(parsed.documentElement), paths = new Map<readonly import('@neural-charts/core').PlanCommand[], SVGPathElement[]>();
     if (dense) next.querySelector('[data-nc-gantt-raster]')?.append(dense.canvas);
     // Keep the accessible SVG name without showing a native title over the data tooltip.
     const svgTitle = next.firstElementChild!;
@@ -439,8 +439,12 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       o.xValue !== undefined && Math.abs(o.xValue) <= 8.64e15 && o.label === new Date(o.xValue).toISOString()
       ? dateFormatter(options)(o.xValue) : o.label;
     const selected = selection.some(id => samePoint(id, o.id));
-    const text = rows ? label + '\n' + rows.map(row => row.name + ': ' + (row.point ? pointMeasurements(row.point) + financialMeasurements(row.point) : labels.missing)).join('\n')
+    const description = rows ? label + '\n' + rows.map(row => row.name + ': ' + (row.point ? pointMeasurements(row.point) + financialMeasurements(row.point) : labels.missing)).join('\n')
       : observationText(o, label) + (o.percentage !== undefined ? ' (' + displayNumber(o.percentage) + '%)' : '') + (selected ? ' · ' + labels.selected : '') + financialMeasurements(o);
+    let text = description;
+    for (const annotation of options.annotations ?? []) {
+      if (annotation.shape === 'flag' && samePoint(o.id,annotation.point)) text += '\n' + (annotation.details ?? annotation.text);
+    }
     const context:ChartTooltipContext|undefined=content?.tooltip?Object.freeze({family:frame.family,locale:options.locale??'en',defaultText:text,observation:o,points:Object.freeze(peers?[...peers]:[o]),...(rows ? {rows: Object.freeze(rows.map(row => Object.freeze(row)))} : {}),selected}):undefined;
     const portable=context?contentText(content,'tooltip',context):text;
     if(destroyed)return;
@@ -495,12 +499,20 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     }
     const width = plot.right - plot.left, height = plot.bottom - plot.top;
     if (width <= 0 || height <= 0) { detail.style.visibility = 'hidden'; return; }
+    const preview = gestures?.previewPosition(o);
+    const anchor = preview ?? o;
+    const anchorX = x + anchor.x * sx, anchorY = y + anchor.y * sy;
+    if (preview && tooltip?.placement !== 'docked' &&
+      (anchorX < plot.left || anchorX > plot.right || anchorY < plot.top || anchorY > plot.bottom)) {
+      detail.style.visibility = 'hidden';
+      return;
+    }
     detail.style.visibility = '';
     detail.style.maxWidth = Math.min(tooltip?.maxWidth ?? 320, width) + 'px';
     detail.style.padding = width < 36 || height < 32 ? '0' : '6px 8px';
     detail.style.maxHeight = Math.min(tooltip?.maxHeight ?? height, height) + 'px';
     const bounds = detail.getBoundingClientRect();
-    const position = detailPosition(x + o.x * sx, y + o.y * sy, bounds.width, bounds.height, plot, options.tooltip?.placement === 'docked');
+    const position = detailPosition(anchorX, anchorY, bounds.width, bounds.height, plot, tooltip?.placement === 'docked');
     const interactive = pinned || position.height < bounds.height || detail.scrollHeight > detail.clientHeight;
     detail.style.left = position.left - outer.left - root.clientLeft + 'px';
     detail.style.top = position.top - outer.top - root.clientTop + 'px';
@@ -834,7 +846,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       if (!navigatorVisible && ganttNavigator.root.contains(current)) root.focus({preventScroll: true});
       ganttNavigator.root.hidden = !navigatorVisible;
     }
-    scroll = !navigatorVisible && frame.viewport && options.viewport?.pan !== false
+    scroll = !navigatorVisible && frame.viewport && options.viewport && options.viewport.pan !== false
       ? horizontalViewportScroll(frame.viewport, frame.family === 'bar' || frame.family === 'vbp' || frame.cartesianOrientation === 'horizontal' || frame.columnRangeOrientation === 'horizontal' || frame.ganttRows?.orientation === 'vertical')
       : undefined;
     if (scrollbar === current && !scroll) root.focus({preventScroll:true});
@@ -1017,6 +1029,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     }
     return { status: 'ok', value: revision };
   }
+  let observedWidth = measureHost();
   const first = commit(initialData, initialOptions); if (first.status === 'invalid') return first;
   viewportControlled = options.viewport?.value !== undefined;
   ensureChartStyles(host);host.append(root);
@@ -1065,7 +1078,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       if(applied.status==='invalid')mount.onDiagnostic?.(applied.diagnostic);
     } finally {directViewportChange=previous;}
   }
-  gestures = viewportInput(drawing, () => ({ frame, options }), applyDirectViewport, () => { motion.cancel(); if (!pinned) {detail.hidden = true;releaseContent(detail);} });
+  gestures = viewportInput(drawing, () => ({ frame, options }), applyDirectViewport, () => motion.cancel(), scrollDetail);
   function plotPosition(event: MouseEvent) {
     const box = plotElement()?.getBoundingClientRect();
     if (!box?.width || !box.height) return;
@@ -1244,7 +1257,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     }
     if (options.accessibility?.keyboard === false) return;
     if (event.target === root && networkEditor?.keyboard(event, point(), options.networkEditing?.keyboardStep ?? .02)) return;
-    if (event.target === root && frame.viewport && options.viewport?.pan !== false && event.shiftKey
+    if (event.target === root && frame.viewport && options.viewport && options.viewport.pan !== false && event.shiftKey
         && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
       const bar = frame.family === 'bar' || frame.family === 'vbp' || frame.cartesianOrientation === 'horizontal' || frame.columnRangeOrientation === 'horizontal' || frame.ganttRows?.orientation === 'vertical';
       const horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
@@ -1294,7 +1307,8 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   function scrollDetail(): void {
     if (detail.hidden) return;
     const o = pinned ? observationForKey(pointKey(pinned)) : point();
-    if (o) placeDetail(o);
+    const anchor = o ?? missingDetail();
+    if (anchor) placeDetail(anchor);
   }
   function scrollGantt(): void {
     if (ganttScrollFrame || destroyed || !frame.ganttRows) return;
@@ -1344,7 +1358,6 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   ]);
   win.addEventListener('scroll', scrollDetail, passive);
   win.addEventListener('resize', scrollDetail, passive);
-  let observedWidth = measureHost();
   const observer = new win.ResizeObserver(() => { const width = measureHost(); if (Math.abs(width - observedWidth) < .5) return; observedWidth = width; if (!raf && !destroyed) raf = win.requestAnimationFrame(() => { raf = 0; if (!destroyed) commitInteraction(); }); }); observer.observe(host);
   function serialize(settings: import('./export-layout.js').SvgExportOptions): string {
     if (destroyed) throw Error('DESTROYED');
@@ -1397,22 +1410,23 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   }
   function paintToolbar(labels: ReturnType<typeof messages>): void {
     const configured = options.toolbar?.actions ?? options.downloadMenu?.map(format => 'download-' + format) ?? [];
-    const separate = options.viewport?.zoom?.position === ChartZoomPosition.Below;
+    const viewport = frame.viewport ? options.viewport : undefined;
+    const separate = viewport?.zoom?.position === ChartZoomPosition.Below;
     const actions: string[] = [];
     let hasZoom = false;
     for (const action of configured) {
       if (action === ChartToolbarAction.Zoom || Object.hasOwn(viewportActions, action)) {
-        if (frame.viewport && !hasZoom) {
+        if (viewport && !hasZoom) {
           if (!separate) actions.push(ChartToolbarAction.Zoom);
           hasZoom = true;
         }
       } else actions.push(action);
     }
-    if (!hasZoom && frame.viewport && options.viewport?.controls !== false) {
+    if (!hasZoom && viewport && viewport.controls !== false) {
       if (!separate) actions.unshift(ChartToolbarAction.Zoom);
       hasZoom = true;
     }
-    const showSlider = hasZoom && options.viewport?.zoom?.showSlider === true;
+    const showSlider = hasZoom && viewport?.zoom?.showSlider === true;
     const focused = doc.activeElement as HTMLElement | null;
     const zoomFocused = focused !== null && zoomGroup?.contains(focused);
     if (zoomFocused && (!hasZoom || (!showSlider && focused === zoomSlider))) root.focus({preventScroll:true});

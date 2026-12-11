@@ -1,5 +1,5 @@
 export { createChart } from './owner.js';
-export type { ChartPlotActivation } from './types.js';
+export type { ChartPlotActivation, ChartPointAnnotation } from './types.js';
 export type { ChartMessages } from './locale.js';
 export type { ChartHeatmapBackdrop } from './heatmap-backdrop.js';
 export { applyGanttTaskEdit } from './gantt-edit.js';

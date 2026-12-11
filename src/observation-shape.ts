@@ -2,7 +2,7 @@ import type {PlanBar, PlanCircle, PlanCommand, PlanFrame, PlanObservation} from 
 
 type FocusShape = {tag:'rect' | 'circle' | 'polygon' | 'path'; attributes:Record<string, number | string>};
 
-export function observationShape(o: PlanObservation, bar?: PlanBar, circle?: PlanCircle): FocusShape | undefined {
+export function observationShape(o: PlanObservation, bar?: PlanBar, circle?: PlanCircle, sectorOffset = 0): FocusShape | undefined {
   if (bar && bar.width > 0 && bar.height > 0) return {
     tag:'rect', attributes:{x:bar.x, y:bar.y, width:bar.width, height:bar.height},
   };
@@ -18,7 +18,8 @@ export function observationShape(o: PlanObservation, bar?: PlanBar, circle?: Pla
     tag:'path', attributes:{d:hit.polygons.map(vertices => 'M' + vertices.map(({x,y}) => x + ',' + y).join('L') + 'Z').join('')},
   };
   if (hit?.type === 'sector') {
-    const {cx, cy, radius, innerRadius, start, end} = hit;
+    const {cx, cy, radius, innerRadius} = hit;
+    const start = hit.start + sectorOffset, end = hit.end + sectorOffset;
     const circle = 2 * Math.PI;
     const span = Math.abs(end - start) >= circle - 1e-12 ? circle : ((end - start) % circle + circle) % circle;
     if (!(span > 0 && radius > innerRadius)) return;

@@ -11,7 +11,7 @@ import { messages } from './locale.js';
 import { themeTokens } from './theme.js';
 import { componentDash } from './component-lines.js';
 import { axisLabelLines, axisLabelIndices } from './axis-labels.js';
-import { cellTextOnSurface, textColorOnSurface } from './text-contrast.js';
+import { cellTextOnSurface, hexChannels, textColorOnSurface } from './text-contrast.js';
 import {intervalLabelBounds, markerFocusShape, observationBars, observationCircles, observationDetails, observationShape} from './observation-shape.js';
 import {dumbbellEndpoint, gradientDefinition, pointColors, seriesStyles, markerElement, markerPaint, patternDefinition} from './series-style.js';
 import {contentText,titleContext} from './content.js';
@@ -20,6 +20,7 @@ import {systemFontFamily} from './text-style.js';
 import {ganttTimelineLevels, ganttTimelineRowHeight, ganttTimelineRows} from './gantt-timeline.js';
 import type {GanttDensePainter} from './gantt-dense-layer.js';
 import {heatmapInterpolation} from './heatmap-interpolation.js';
+import {contourShading} from './contour-shading.js';
 import {ganttSymbolSize,ganttSymbolStrokeWidth,ganttVectorPath} from './gantt-label-symbol.js';
 import {drawingSvg} from './chart-drawing.js';
 import {escapeXml} from './xml.js';
@@ -215,6 +216,7 @@ export function plotBounds(frame: PlanFrame, options: ChartOptions) {
 export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: string, active?: ChartPointId, selection: readonly ChartPointId[] = [], resources?: SvgPathResources, custom?:ChartContentPorts, targets?:ChartSvgContentTargets, colorsByPoint = pointColors(options), paintDenseGantt?: GanttDensePainter): string {
   const {appearance, axes, direction = 'ltr'} = options;
   const {family} = frame;
+  const sunburst = family === 'sunburst';
   const locale = options.locale ?? 'en';
   const waterfall = family === 'waterfall';
   const flame = family === 'flame', timeline = family === 'timeline';
@@ -344,9 +346,7 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
   const labelAngle = columnRotation * Math.PI / 180;
   const columnLabelProjection = columnRotation ? {cosine: Math.cos(labelAngle), sine: Math.sin(labelAngle)} : undefined;
   const labelLimit = appearance?.labelLimit ?? (dataLabelLayout === 'auto' ? 40 : 200);
-  const layoutLabelLimit = family === 'dendrogram' && dataLabelLayout === 'auto'
-    ? min(labelLimit, max(1, floor(frame.height / 26))) : labelLimit;
-  const labelStep = max(1, ceil(frame.observations.length / layoutLabelLimit));
+  const labelStep = max(1, ceil(frame.observations.length / labelLimit));
   const xFirst = frame.labels[0], xLast = frame.labels.at(-1);
   const yFirst = frame.grid[0], yLast = frame.grid.at(-1);
   const reversedValue = horizontal
@@ -356,14 +356,29 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
     source: Pick<ChartDataLabelContext, 'observation' | 'annotation'>, barStyle?: Readonly<{geometry: PlanBar; paint: string}>) => {
     const context = custom?.dataLabel ? Object.freeze({family, locale, defaultText: value, index, ...source}) : undefined;
     const label = context ? contentText(custom, 'dataLabel', context) : value;
+    const packedCircle = family === 'packedbubble' && source.observation?.hit?.type === 'circle' ? source.observation.hit : undefined;
+    if (packedCircle && (packedCircle.radius < 8 || Array.from(label).length * 7.5 + 6 > packedCircle.radius * Math.SQRT2)) return '';
+    const dendrogramLeaf = family === 'dendrogram' && source.annotation?.box;
+    const hierarchyBox = hierarchyNodes && source.annotation?.box?.pointId !== undefined;
+    const ringLabel = sunburst && source.annotation?.box;
     const cellWidth = source.annotation?.box?.width;
     const available = min(cellWidth ?? Infinity, intervalOverlay ? width : frame.width);
-    const limit = max(3, floor((available - 8) / 7.5));
+    const limit = max(3, floor((available - (hierarchyBox ? 2 : 8)) / (hierarchyBox ? 6.5 : 7.5)));
     const proposed = truncate && dataLabelLayout === 'truncate' ? axisLabelLines(label, 12, 1)[0]! : label;
-    const displayed = cellWidth !== undefined || proposed.length > limit ? axisLabelLines(proposed, limit, 1)[0]! : proposed;
+    if (ringLabel && Array.from(label).reduce((size, glyph) => size + (/[MW@]/u.test(glyph) ? 11 : 6.75), 4) > ringLabel.width) return '';
+    const displayed = !ringLabel && (cellWidth !== undefined || proposed.length > limit) ? axisLabelLines(proposed, limit, 1)[0]! : proposed;
     let anchor = 'middle';
     const total = source.annotation?.stackTotal;
-    if (total && horizontal) {
+    if (packedCircle) {
+      x = packedCircle.cx;
+      y = packedCircle.cy;
+      if (x < 0 || x > frame.width || y < 0 || y > frame.height) return '';
+    } else if (dendrogramLeaf) {
+      if (frame.dendrogram?.orientation === 'horizontal') {
+        x -= dendrogramLeaf.width / 2;
+        anchor = 'start';
+      }
+    } else if (total && horizontal) {
       const right = (total.sign === 'positive') !== reversedValue;
       const gap = 7;
       const labelWidth = Array.from(displayed).length * 7.5 + 2;
@@ -411,13 +426,15 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
       const halfWidth = min(frame.width / 2, Array.from(displayed).length * 3.75 + 2);
       x = max(halfWidth, min(frame.width - halfWidth, x));
       y += (total.sign === 'positive') !== reversedValue ? -7 : 16;
-    } else if (!intervalOverlay) {
+    } else if (!intervalOverlay && !hierarchyBox && !ringLabel) {
       const halfWidth = min(frame.width / 2, Array.from(displayed).length * 3.75 + 2);
       x = max(halfWidth, min(frame.width - halfWidth, x));
       const belowPoint = y < 14 && source.observation && cellWidth === undefined ? source.observation.y + 15 : y;
       y = max(14, min(frame.height - 3, belowPoint));
     }
-    const markup = text(x, y, displayed, anchor, fill, outline, label);
+    const markup = packedCircle || dendrogramLeaf || hierarchyBox || ringLabel
+      ? text(x, y, displayed, anchor, fill, outline, label).replace('<text ', '<text dominant-baseline="central" ')
+      : text(x, y, displayed, anchor, fill, outline, label);
     return context ? markup.replace('<text ', `<text${target('dataLabel', context, label)} `) : markup;
   };
   const xTickLabel=axisFormatter(xAxis,rawValues && horizontalValueAxis);
@@ -442,6 +459,7 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
   const referenceStyles=new Map(options.referenceStyles?.map(style=>[style.id,style]));
   const bySeries = new Map<string, typeof frame.observations[number][]>();
   if (singletons && !gantt) for (const o of frame.observations) { const group = bySeries.get(o.id.seriesId) ?? []; group.push(o); bySeries.set(o.id.seriesId, group); }
+  const ringPaints = sunburst ? new Map<string, {paint: string; opacity: number; point: typeof frame.observations[number]}>() : undefined;
   const observation = (seriesId: string, pointId?: string) => { const index = pointId === undefined || !individualMarks ? undefined : observationIndices().get(pointKey({ seriesId, pointId })); return index === undefined ? '' : ` data-observation="${index}"`; };
   const chartTitle=custom?.title?contentText(custom,'title',titleContext(frame,options.locale,options.title??frame.title)):options.title??frame.title;
   let svg = `${svgOpening(num(width), num(height), options.messagesLocale ?? options.locale, id, 'svg')} style="display:block;width:${num(width)}px;max-width:${(appearance?.minPlotWidth || ganttTable || extraAxes.lanes.length || parallelPlotWidth(frame.parallel?.axes.length ?? 0, options)) ? 'none' : '100%'};height:auto;margin-inline:auto;font-family:${systemFontFamily};background:${background}"><title id="${id}-svg-title">${escapeXml(chartTitle)}</title><desc id="${id}-svg-desc">${escapeXml(chartDescription(options, frame.description))}</desc><defs><clipPath id="${id}-clip"><rect x="-1" y="-1" width="${num(frame.width + 2)}" height="${num(frame.height + 2)}"/></clipPath>${patternDefs}</defs><g transform="translate(${left},${top})">`;
@@ -718,6 +736,7 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
   }
   if (appearance?.heatmapBackdrop) svg += heatmapBackdropSvg(frame, appearance.heatmapBackdrop);
   svg += `<g data-layer="marks" clip-path="url(#${id}-clip)"><g data-layer="geometry">`;
+  if (appearance?.contourShading) svg += contourShading(frame,id + '-contour');
   if (frame.heatmapLayout?.raster) svg += heatmapRasterSvg(frame);
   for (const [i, band] of (frame.bulletBands ?? []).entries()) if (band.status === 'visible' && band.rect) { const b = band.rect; svg += `<rect data-bullet-band="${escapeXml(band.id)}" ${rectBox(b)} fill="${escapeXml(appearance?.bandColors?.[i % appearance.bandColors.length] ?? band.color)}" fill-opacity=".35"><title>${escapeXml(band.label)}</title></rect>`; }
   if (options.layout?.background !== false) for (const glyph of frame.pictorialGlyphs ?? []) svg += `<path ${path(glyph.backgroundCommands)} fill="${grid}"/>`;
@@ -812,6 +831,26 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
     if (gantt && s.commands && !raster) {
       const outline = coincidentFills ? coincidentGanttOutline(s.commands, bars.length) : s.commands;
       svg += `<path data-gantt-background="" ${path(outline)} fill="${fillPaint}" fill-opacity=".12" stroke="${paint}" stroke-width="1" stroke-opacity=".7"/>`;
+    } else if (ringPaints) {
+      const positionsByRing = new Map<number, number>();
+      const surface = hexChannels(background);
+      for (const point of single) {
+        const hit = point.hit;
+        if (hit?.type !== 'sector') continue;
+        const shape = observationShape(point, undefined, undefined, -Math.PI / 2);
+        if (!shape) continue;
+        const depth = Math.round(hit.innerRadius / (hit.radius - hit.innerRadius));
+        const index = positionsByRing.get(depth) ?? 0;
+        positionsByRing.set(depth, index + 1);
+        const mix = depth > 1 ? (index % 2 === 0 ? .25 : .42) : 0;
+        const blended = mix ? '#' + hexChannels(paint).map((value, i) =>
+          Math.round(value * (1 - mix) + surface[i]! * mix).toString(16).padStart(2, '0')).join('') + paint.slice(7, 9) : paint;
+        const sectorPaint = depth === 0 && !legendIndices.has(s.id) ? grid : blended;
+        const fill = fillPaint === paint ? sectorPaint : fillPaint;
+        const opacity = style?.fillOpacity ?? 1;
+        ringPaints.set(JSON.stringify([s.id, point.x, point.y]), {paint: sectorPaint, opacity, point});
+        svg += `<path data-sunburst-sector="${escapeXml(point.id.pointId)}"${observation(s.id, point.id.pointId)} d="${shape.attributes.d}" fill="${fill}" fill-opacity="${num(opacity)}" fill-rule="evenodd" stroke="${background}" stroke-width="1.5" stroke-linejoin="round"/>`;
+      }
     } else if (!gantt && s.commands) svg += `<path${linePattern}${exact} ${path(s.commands)} fill="${s.fill ? fillPaint : 'none'}" fill-opacity="${s.fill && style?.fillOpacity !== undefined ? num(style.fillOpacity) : s.fill && ['sankey', 'dependencywheel', 'chord', 'arcdiagram'].includes(family) ? '.4' : '1'}" stroke="${gaugeComposition && s.fill ? 'none' : waterfall ? appearance?.waterfall?.connectorColor ?? paint : paint}" stroke-width="${num(appearance?.lineWidth ?? 2.25)}" stroke-linecap="round" stroke-linejoin="round"/>`;
     if (frame.regression?.degrees && s.id.startsWith('ols:') && s.commands?.length) {
       svg += `<path data-regression-fit="${escapeXml(s.id)}" ${path(s.commands)} fill="none" stroke="transparent" stroke-width="12" stroke-dasharray="none" pointer-events="stroke" aria-hidden="true"/>`;
@@ -955,7 +994,7 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
     const polarMark = radarMarkBySeries?.get(o.id.seriesId);
     const selectedShape = emphasized && ((family === 'scatter' || numericLayers?.get(o.id.seriesId) === 'scatter' || polarMark === 'scatter') && circle && style
       ? markerFocusShape(circle.cx, circle.cy, style.markerRadius ?? circle.radius, style.marker)
-      : observationShape(o, bar ?? heatmapRasterBar(frame,o), circle));
+      : observationShape(o, bar ?? heatmapRasterBar(frame,o), circle, sunburst ? -Math.PI / 2 : 0));
     if (detail?.type === 'range') {
       const {top,bottom,horizontal:horizontalDetail}=detail;
       for (const edge of top === bottom ? [top] : [top, bottom]) {
@@ -981,7 +1020,7 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
     } else if (emphasized && family === 'gauge') {
       const commands = frame.series.find(s => s.id === o.id.seriesId)?.commands;
       if (commands) svg += `<path d="${pathData(commands)}" fill="none" stroke="${paint}" stroke-width="2.5"/>`;
-    } else if ((markers && !o.wind && (polarMark === undefined || polarMark === 'line' || polarMark === 'area') && (!mixedMarkerSeries || mixedMarkerSeries.has(o.id.seriesId))) || emphasized) {
+    } else if (!sunburst && ((markers && !o.wind && (polarMark === undefined || polarMark === 'line' || polarMark === 'area') && (!mixedMarkerSeries || mixedMarkerSeries.has(o.id.seriesId))) || emphasized)) {
       const attributes = emphasized ? `fill="${o.heatmap ? 'none' : background}" stroke="${o.heatmap ? ink : paint}" stroke-width="2.5"` : markerPaint(style, gradientPaints?.get(o.id.seriesId) ?? paint, paint);
       svg += markerElement(style?.marker, o.x, o.y, emphasized ? 6 : style?.markerRadius ?? appearance?.markerRadius ?? 3, `data-observation="${i}" ${attributes}`);
     }
@@ -1025,11 +1064,13 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
       const markup = `<g data-label="" data-gantt-task-label="${escapeXml(o.id.pointId)}" pointer-events="none">${icon}${value ? dataLabel(value, i, textX, y, labelInk, !inside, true, {observation: o}) : ''}</g>`;
       if (inside) svg += markup;
       else uncutLabels += markup;
-    } else if (appearance?.dataLabels && !timeline && !o.gantt?.milestone && !hasValueAnnotations && i % labelStep === 0 && !(family === 'treemap' && (o.subtotal || tile?.level?.labels === false))) {
+    } else if (appearance?.dataLabels && !sunburst && !hierarchyNodes && family !== 'dendrogram' && !timeline && !o.gantt?.milestone && !hasValueAnnotations && i % labelStep === 0 && !(family === 'treemap' && (o.subtotal || tile?.level?.labels === false))) {
+      const packed = family === 'packedbubble';
+      if (packed && o.hit?.type !== 'circle') continue;
       const cell = cellPaints.get(key);
       const value = o.interval?.type === 'time' ? formatTimeDuration(options, o.interval.duration)
         : (o.valueAxisId ? additionalValues?.get(o.valueAxisId) ?? primaryValue : o.valueAxis === 'secondary' ? secondaryValue : primaryValue)(o.value);
-      const fill = cell ? tileText(cell.color, cell.opacity) : family === 'treemap' ? tile?.level?.labelColor ?? tileText(paint) : muted;
+      const fill = cell ? tileText(cell.color, cell.opacity) : family === 'treemap' ? tile?.level?.labelColor ?? tileText(paint) : packed ? tileText(paint) : muted;
       if (intervalOverlay) {
         const progress = barLabels.get(key);
         const bar = intervalLabels ? intervalLabels.get(o.id.seriesId)?.get(o.id.pointId) : progress;
@@ -1048,8 +1089,9 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
         uncutLabels += `<g data-label="" pointer-events="none">${dataLabel(value, i, x, y, fill, !inside || !!spansFillEdge, true, {observation: o})}</g>`;
       } else {
         const labelBar = family === 'bar' || columnRotation ? barLabels.get(key) : undefined;
-        const label = dataLabel(value, i, o.x, o.y + (cell ? 4 : -12), fill, !cell && family !== 'treemap', true, {observation: o},
+        const label = dataLabel(value, i, o.x, o.y + (cell ? 4 : -12), fill, !packed && !cell && family !== 'treemap', true, {observation: o},
           labelBar ? {geometry: labelBar, paint} : undefined);
+        if (!label) continue;
         if (labelBar && family === 'bar') uncutLabels += `<g data-label="" data-bar-label="${i}" pointer-events="none">${label}</g>`;
         else svg += `<g data-label="">${label}</g>`;
       }
@@ -1058,20 +1100,41 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
   // Core owns sign-separated totals and their anchors. Give explicitly requested
   // totals collision priority over segment labels; otherwise pruning can hide all totals.
   const annotations=appearance?.stackLabels?[...(frame.annotations??[]).filter(a=>a.stackTotal),...(frame.annotations??[]).filter(a=>!a.stackTotal)]:frame.annotations??[];
+  const dendrogramLabelStep = family === 'dendrogram' ? max(1, ceil(annotations.length / labelLimit)) : 1;
   let forcedValueLabels = 0;
   for (const [i,a] of annotations.entries()) if ((a.stackTotal?(appearance?.stackLabels??appearance?.dataLabels):(a.role === 'label' || appearance?.dataLabels || family === 'gauge')) &&
-    (!a.box || a.box.width >= (family === 'heatmap' && a.role === 'value' ? a.text.length * 6.5 + 2 : hierarchyNodes ? 32 : 48)
-      && a.box.height >= (hierarchyNodes ? 16 : timeline ? 18 : 20))) {
+    (!a.box || a.box.width >= (family === 'heatmap' && a.role === 'value' ? a.text.length * 6.5 + 2 : sunburst || hierarchyNodes || family === 'dendrogram' ? 32 : 48)
+      && a.box.height >= (sunburst ? 14 : hierarchyNodes ? 16 : timeline || family === 'dendrogram' ? 18 : 20))) {
     if (timeline && !appearance?.dataLabels || family === 'flags' && a.text === '•' && frame.observations.length * 8 > frame.width) continue;
+    if ((hierarchyNodes || family === 'treemap') && appearance?.dataLabels === false) continue;
+    if (ringPaints) {
+      const ring = a.box && ringPaints.get(JSON.stringify([a.box.seriesId, a.x, a.y]));
+      if (!appearance?.dataLabels || !ring) continue;
+      const fill = tileText(ring.paint, ring.opacity);
+      const source = {annotation: a, observation: ring.point};
+      const label = dataLabel(ring.point.label, i, a.x, a.y, fill, false, false, source) ||
+        (custom?.dataLabel || ring.point.value === null ? '' : dataLabel(primaryValue(ring.point.value), i, a.x, a.y, fill, false, false, source));
+      if (label) svg += `<g data-label="" data-sunburst-label="${escapeXml(ring.point.id.pointId)}" pointer-events="none">${label}</g>`;
+      continue;
+    }
+    if (family === 'dendrogram') {
+      if (!appearance?.dataLabels || i % dendrogramLabelStep !== 0 || !a.box?.pointId) continue;
+      const index = observationIndices().get(pointKey({seriesId:a.box.seriesId,pointId:a.box.pointId}));
+      const observation = index === undefined ? undefined : frame.observations[index];
+      const source = observation ? {annotation:a,observation} : {annotation:a};
+      svg += `<g data-label="" data-dendrogram-leaf-label="${escapeXml(a.box.pointId)}">${dataLabel(observation?.label ?? a.text, index ?? i, a.x, a.y, muted, false, false, source)}</g>`;
+      continue;
+    }
     if (dataLabelLayout !== 'auto' && a.role === 'value' && forcedValueLabels++ >= labelLimit) continue;
-    const internalHierarchyLabel = hierarchyNodes && a.box?.pointId !== undefined;
-    const s = (internalHierarchyLabel || ['treemap', 'sunburst', 'funnel', 'pyramid', 'item', 'pictorial', 'packedbubble'].includes(family)) && a.box ? frame.series[seriesIndices.get(a.box.seriesId) ?? -1] : undefined;
+    const hierarchyNodeId = hierarchyNodes ? a.box?.pointId : undefined;
+    const s = (hierarchyNodeId !== undefined || ['treemap', 'sunburst', 'funnel', 'pyramid', 'item', 'pictorial', 'packedbubble'].includes(family)) && a.box ? frame.series[seriesIndices.get(a.box.seriesId) ?? -1] : undefined;
     const tile = treemapStyles && a.box?.pointId !== undefined ? treemapStyles.get(pointKey({seriesId:a.box.seriesId,pointId:a.box.pointId})) : undefined;
     if (tile?.level?.labels === false) continue;
     const cell = a.box && annotationPaints.get(JSON.stringify([a.box.seriesId, a.x, a.y]));
     const markup = dataLabel(a.text, i, a.x, a.y, tile ? tile.level?.labelColor ?? tileText(tile.fill) : cell ? tileText(cell.color, cell.opacity) : s ? tileText(color(s.id, s.color)) : muted,
       !cell && !s, a.role === 'value', {annotation: a});
-    const label = `<g data-label=""${a.stackTotal?` data-stack-total="${num(a.stackTotal.value)}"${appearance?.stackLabels?' data-label-priority="stack"':''}`:''}>${markup}</g>`;
+    const nodeLabel = hierarchyNodeId === undefined ? '' : ` data-hierarchy-label="${escapeXml(hierarchyNodeId)}"`;
+    const label = `<g data-label=""${nodeLabel}${a.stackTotal?` data-stack-total="${num(a.stackTotal.value)}"${appearance?.stackLabels?' data-label-priority="stack"':''}`:''}>${markup}</g>`;
     if (a.stackTotal) uncutLabels += label;
     else svg += label;
   }
@@ -1121,7 +1184,24 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
     if(length>limit)svg+=`<g data-reference-label="${escapeXml(reference.id)}" clip-path="url(#${id}-clip)">${axisText(x,max(24,min(frame.height-12,reference.line.y2-6)),label,anchor,2,limit,0,paint,true)}</g>`;
     else svg+=text(x,max(12,reference.line.y2-6),label,anchor,paint,true);
   }
-  for (const a of options.annotations ?? []) { const index = observationIndices().get(pointKey(a.point)), o = index === undefined ? undefined : frame.observations[index]; if (o) svg += `<g data-annotation="${escapeXml(a.id)}">${text(o.x + (a.dx ?? 0), o.y + (a.dy ?? -20), a.text)}</g>`; }
+  for (const annotation of options.annotations ?? []) {
+    const index = observationIndices().get(pointKey(annotation.point));
+    if (index === undefined) continue;
+    const point = frame.observations[index]!;
+    const x = point.x + (annotation.dx ?? 0), y = point.y + (annotation.dy ?? -20);
+    const idAttribute = `data-annotation-anchor="${index}" data-annotation="${escapeXml(annotation.id)}"`;
+    if (annotation.shape !== 'flag') {
+      svg += `<g ${idAttribute}>${text(x,y,annotation.text)}</g>`;
+      continue;
+    }
+    const label = axisLabelLines(annotation.text, 20, 1)[0] ?? '';
+    const width = Math.min(frame.width,Math.max(22,Array.from(label).length * 7 + 12));
+    const left = max(0,min(frame.width - width,x - width / 2));
+    const top = max(0,min(frame.height - 20,y - 14));
+    const flagX = left + width / 2;
+    const description = annotation.details ? `<desc>${escapeXml(annotation.details)}</desc>` : '';
+    svg += `<g ${idAttribute} data-annotation-flag="">${description}<path d="M${num(point.x)},${num(point.y)}L${num(flagX)},${num(top + 20)}" stroke="${ink}" pointer-events="none"/><rect data-observation="${index}" x="${num(left)}" y="${num(top)}" width="${num(width)}" height="20" rx="3" fill="${background}" stroke="${ink}"/><g pointer-events="none">${text(flagX,top + 14,label,'middle',ink,false,annotation.text)}</g></g>`;
+  }
   const axisTitle = (label: string, length: number, style: ChartTextStyle | undefined, fill: string, transform: string) => {
     const x = style?.align === 'left' ? 0 : style?.align === 'right' ? length : length / 2;
     const anchor = physicalAnchor(style?.align === 'left' ? 'start' : style?.align === 'right' ? 'end' : 'middle');

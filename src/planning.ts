@@ -622,6 +622,7 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
         }
       }
       checkLegacyChoice(l.orientation, ['vertical', 'horizontal'], 'INVALID_ORIENTATION');
+      checkOption(l.linkShape, ['orthogonal', 'straight', 'curved'], 'BAD_DENDROGRAM_LINK_SHAPE');
       checkLegacyChoice(l.stacking, ['sum', 'percent'], 'INVALID_STACKING');
       checkOwnedRanges(l, ['groupGap', 'barGap'], 0, 1);
       checkRange(l.maxBarWidth, 1, 10000);
@@ -671,7 +672,7 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
       checkTextLength(axis.title, 256, 'INVALID_TREEMAP_COLOR_TITLE');
       if (hasOwn(axis, 'numberFormat')) validateNumberFormat(axis.numberFormat, partialNumberFormats);
     }
-    if (o.appearance) { const a = object(o.appearance, ['colors', 'series', 'points', 'bandColors', 'lineWidth', 'markers', 'markerRadius', 'dataLabels', 'stackLabels', 'centerName', 'risingColor', 'fallingColor', 'labelLimit', 'dataLabelLayout', 'columnDataLabelRotation', 'titleStyle', 'descriptionStyle', 'minPlotWidth', 'waterfall', 'heatmapInterpolation', 'heatmapBackdrop', 'barCornerRadius', 'treemapLevels']); booleans(a, ['markers', 'dataLabels', 'stackLabels']); strings(a, ['centerName']);
+    if (o.appearance) { const a = object(o.appearance, ['colors', 'series', 'points', 'bandColors', 'lineWidth', 'markers', 'markerRadius', 'dataLabels', 'stackLabels', 'centerName', 'risingColor', 'fallingColor', 'labelLimit', 'dataLabelLayout', 'columnDataLabelRotation', 'titleStyle', 'descriptionStyle', 'minPlotWidth', 'waterfall', 'heatmapInterpolation', 'contourShading', 'heatmapBackdrop', 'barCornerRadius', 'treemapLevels']); booleans(a, ['markers', 'dataLabels', 'stackLabels', 'contourShading']); strings(a, ['centerName']);
       checkRange(a.barCornerRadius, 0, 1000);
       checkRange(a.columnDataLabelRotation, -360, 360);
       for (const key of ['titleStyle', 'descriptionStyle']) if (hasOwn(a, key)) validateTextStyle(a[key]);
@@ -843,9 +844,11 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
     for (const key of ['risingColor', 'fallingColor'] as const) checkPaint(o.appearance?.[key]);
     checkRange(o.appearance?.labelLimit, 1, 200);
     if (o.annotations) for (const a of boundedList(o.annotations, 100, 'ANNOTATION_LIMIT')) {
-      validateTextEntry(a, ['id', 'point', 'text', 'dx', 'dy']);
+      validateTextEntry(a, ['id', 'point', 'text', 'dx', 'dy', 'shape', 'details']);
       if (!a.point || typeof a.point.seriesId !== 'string' || typeof a.point.pointId !== 'string') throw Error('ANNOTATION_IDENTITY_REQUIRED');
       checkRange(a.dx, -1000, 1000); checkRange(a.dy, -1000, 1000);
+      checkOption(a.shape, ['label','flag'], 'INVALID_ANNOTATION_SHAPE');
+      checkTextLength(a.details, 512, 'INVALID_ANNOTATION_DETAILS');
     }
     if (o.referenceLabels) for (const a of boundedList(o.referenceLabels, 100, 'REFERENCE_LABEL_LIMIT')) validateTextEntry(a, ['id', 'text']);
     if (r.referenceBandStyles !== undefined) {
@@ -953,6 +956,9 @@ if (layout) {
     if (o.appearance?.waterfall && type !== 'waterfall') return invalid('WATERFALL_STYLE_UNSUPPORTED', 'options.appearance.waterfall');
     if (o.appearance?.heatmapBackdrop !== undefined && type !== 'heatmap') {
       return invalid('HEATMAP_BACKDROP_UNSUPPORTED', 'options.appearance.heatmapBackdrop');
+    }
+    if (o.appearance?.contourShading !== undefined && type !== 'contour') {
+      return invalid('CONTOUR_SHADING_UNSUPPORTED', 'options.appearance.contourShading');
     }
     if (o.appearance?.heatmapInterpolation !== undefined && type !== 'heatmap') {
       return invalid('HEATMAP_INTERPOLATION_UNSUPPORTED', 'options.appearance.heatmapInterpolation');

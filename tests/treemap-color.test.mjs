@@ -46,6 +46,16 @@ test('depth styles control borders, filling, and labels with point overrides tak
   assert.match(result, /fill="#ffffff"[^>]*>.*Energy/);
 });
 
+test('Treemap omits labels when explicitly disabled', () => {
+  const chart = {type:'treemap',root:{id:'all',children:[{id:'one',label:'One',value:8},{id:'two',label:'Two',value:5}]}};
+  const normal = renderChartSvg(chart,size,{instanceId:'treemap-labels'});
+  assert.equal(normal.status,'ok');
+  assert.match(normal.value,/data-label=""/);
+  const hidden = renderChartSvg(chart,{...size,appearance:{dataLabels:false}},{instanceId:'treemap-labels'});
+  assert.equal(hidden.status,'ok');
+  assert.doesNotMatch(hidden.value,/data-label=""/);
+});
+
 test('Treemap-specific presentation and invalid depth or color declarations are rejected', () => {
   const malformed = planWebChart(data, {appearance: {treemapLevels: [{depth: 2}, {depth: 2}]}}, size);
   assert.match(JSON.stringify(malformed), /INVALID_TREEMAP_LEVEL_DEPTH/);

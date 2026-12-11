@@ -2,7 +2,7 @@ import type { PlanSpec, PlanOptions, PlanFrame, PlanObservation, PlanViewportVal
 
 export type ChartType = PlanSpec['family'];
 type Source = PlanSpec;
-export type RootLayoutKey = 'parameters' | 'orientation' | 'groupGap' | 'barGap' | 'maxBarWidth' | 'holeRatio' | 'bandwidth' | 'resolution' | 'normalization' | 'gapRatio' | 'rowPadding' | 'coordinates' | 'stacking' | 'innerRadiusRatio' | 'opacity' | 'padding' | 'minFontSize' | 'maxFontSize' | 'rotations' | 'seed' | 'maxWords' | 'startAngle' | 'nodePadding' | 'nodeWidth' | 'reversed' | 'nodeRadius' | 'linkWidth' | 'pointPadding' | 'grouping' | 'labelPosition' | 'labelMaxWidth' | 'markerRadius' | 'splitSeries' | 'minRadiusRatio' | 'radiusScale' | 'columns' | 'whiskerWidth' | 'capWidth' | 'binCount' | 'intervals' | 'standardDeviations' | 'neckWidth' | 'neckHeight' | 'preset' | 'tileShape' | 'connectPoints' | 'jitter' | 'regressionDegree' | 'regressionDegrees' | 'polarGrid';
+export type RootLayoutKey = 'parameters' | 'orientation' | 'groupGap' | 'barGap' | 'maxBarWidth' | 'holeRatio' | 'bandwidth' | 'resolution' | 'normalization' | 'gapRatio' | 'rowPadding' | 'coordinates' | 'stacking' | 'innerRadiusRatio' | 'opacity' | 'padding' | 'minFontSize' | 'maxFontSize' | 'rotations' | 'seed' | 'maxWords' | 'startAngle' | 'nodePadding' | 'nodeWidth' | 'reversed' | 'nodeRadius' | 'linkWidth' | 'pointPadding' | 'grouping' | 'labelPosition' | 'labelMaxWidth' | 'markerRadius' | 'splitSeries' | 'minRadiusRatio' | 'radiusScale' | 'columns' | 'whiskerWidth' | 'capWidth' | 'binCount' | 'intervals' | 'standardDeviations' | 'neckWidth' | 'neckHeight' | 'preset' | 'tileShape' | 'connectPoints' | 'jitter' | 'regressionDegree' | 'regressionDegrees' | 'polarGrid' | 'linkShape';
 type Value<S, K extends PropertyKey> = S extends unknown ? K extends keyof S ? S[K] : never : never;
 type RootLayout = { readonly [K in RootLayoutKey | 'stellarLayout' | 'networkIterations' | 'polarBubbleRadii' | 'candleWidth' | 'maxCandleWidth' | 'candleWidthBy' | 'sampleSeries' | 'raster' | 'financialOverlays']?: Value<PlanSpec, K> };
 export type ChartScatterJitter = NonNullable<RootLayout['jitter']>;
@@ -431,6 +431,17 @@ export interface ChartGanttNavigatorOptions {
   readonly showReset?: boolean;
 }
 
+export interface ChartPointAnnotation {
+  readonly id: string;
+  readonly point: ChartPointId;
+  readonly text: string;
+  readonly dx?: number;
+  readonly dy?: number;
+  /** Draw a pin and include its event text when the associated datum is explored. */
+  readonly shape?: 'label' | 'flag';
+  readonly details?: string;
+}
+
 export interface ChartOptions<T extends ChartType = ChartType> {
   readonly title?: string; readonly description?: string;
   readonly animation?: Readonly<{ enabled?: boolean; duration?: number; revision?: number; interpolateBars?: boolean }>;
@@ -443,7 +454,7 @@ export interface ChartOptions<T extends ChartType = ChartType> {
   readonly referenceBandStyles?: readonly ChartReferenceBandStyle[];
   readonly referenceLabels?: readonly Readonly<{ id: string; text: string }>[];
   readonly referenceStyles?: readonly ChartReferenceStyle[];
-  readonly annotations?: readonly Readonly<{ id: string; point: ChartPointId; text: string; dx?: number; dy?: number }>[];
+  readonly annotations?: readonly ChartPointAnnotation[];
   readonly drawings?: readonly import('./drawing-types.js').ChartDrawing[];
   readonly unit?: string;
   readonly theme?: 'light' | 'dark'; readonly direction?: 'ltr' | 'rtl';
@@ -468,6 +479,8 @@ export interface ChartOptions<T extends ChartType = ChartType> {
     waterfall?: 'waterfall' extends T ? ChartWaterfallStyle : never;
     /** Smooth the colors between measured heatmap cells. Defaults to 'none'. */
     heatmapInterpolation?: 'heatmap' extends T ? 'none' | 'bilinear' : never;
+    /** Add a smooth color field under contour lines using the original grid samples. */
+    contourShading?: 'contour' extends T ? boolean : never;
     heatmapBackdrop?: 'heatmap' extends T ? import('./heatmap-backdrop.js').ChartHeatmapBackdrop : never;
     treemapLevels?: 'treemap' extends T ? readonly ChartTreemapLevelStyle[] : never;
     /** Radius in pixels for Bar and Column marks. Defaults to square corners. */

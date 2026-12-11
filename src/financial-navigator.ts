@@ -158,6 +158,13 @@ export function createFinancialNavigator(
   }
 
   let drag: { pointer: number; fraction: number; state: FinancialViewportState } | undefined;
+  function finishDrag(pointer: number) {
+    if (drag?.pointer !== pointer) return;
+    drag = undefined;
+    track.style.removeProperty('cursor');
+    frame.style.cursor = 'grab';
+    if (track.hasPointerCapture(pointer)) track.releasePointerCapture(pointer);
+  }
   track.addEventListener('pointerdown', event => {
     if (drag || event.button !== 0) return;
     const fraction = location(event);
@@ -168,20 +175,23 @@ export function createFinancialNavigator(
       moveRange(first + fraction * (last - first), state);
       return;
     }
-    drag = { pointer: event.pointerId, fraction, state };
     track.setPointerCapture(event.pointerId);
+    drag = { pointer: event.pointerId, fraction, state };
+    track.style.cursor = frame.style.cursor = 'grabbing';
   });
   track.addEventListener('pointermove', event => {
     if (drag?.pointer !== event.pointerId) return;
     const fraction = location(event);
     if (!Number.isFinite(fraction)) return;
-    if (viewport.getState().domain !== drag.state.domain) { drag = undefined; return; }
+    if (viewport.getState().domain !== drag.state.domain) { finishDrag(event.pointerId); return; }
     const domain = axisDomain(drag.state), range = axisRange(drag.state);
     const center = range[0] + (range[1] - range[0]) / 2;
     moveRange(center + (fraction - drag.fraction) * (domain[1] - domain[0]), drag.state);
   });
-  track.addEventListener('lostpointercapture', event => { if (drag?.pointer === event.pointerId) drag = undefined; });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
+    track.addEventListener(type, event => finishDrag(event.pointerId));
+  }
   const unsubscribe = viewport.subscribe(draw);
   host.append(root);
-  return { destroy() { unsubscribe(); root.remove(); } };
+  return { destroy() { if (drag) finishDrag(drag.pointer); unsubscribe(); root.remove(); } };
 }
