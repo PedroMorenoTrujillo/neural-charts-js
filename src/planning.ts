@@ -379,9 +379,35 @@ function validateGanttLabelSymbol(input: unknown): void {
 
 export function validateOptions(options: ChartOptions, partialNumberFormats=false): ChartResult<ChartOptions> {
   try {
-    const o = snapshot(options), r = object(o, ['title', 'description', 'unit', 'theme', 'direction', 'width', 'height', 'layout', 'appearance', 'axes', 'legend', 'tooltip', 'viewport', 'hiddenSeriesIds', 'selectedPoints', 'references', 'colorAxis', 'locale', 'messages', 'messagesLocale', 'styledMode', 'themeTokens', 'animation', 'capacity', 'scales', 'hierarchy', 'networkEditing', 'gantt', 'referenceBands', 'referenceBandStyles', 'referenceLabels', 'referenceStyles', 'annotations', 'drawings', 'responsive', 'accessibility', 'formatting', 'downloadMenu', 'downloadMenuPosition', 'toolbar']);
+    const o = snapshot(options), r = object(o, ['title', 'description', 'unit', 'theme', 'direction', 'width', 'height', 'layout', 'appearance', 'axes', 'legend', 'tooltip', 'viewport', 'hiddenSeriesIds', 'selectedPoints', 'references', 'colorAxis', 'locale', 'messages', 'messagesLocale', 'styledMode', 'themeTokens', 'animation', 'capacity', 'scales', 'hierarchy', 'networkEditing', 'gantt', 'referenceBands', 'referenceBandStyles', 'referenceLabels', 'referenceStyles', 'annotations', 'drawings', 'responsive', 'accessibility', 'formatting', 'downloadMenu', 'downloadMenuPosition', 'toolbar', 'space']);
     if (Object.values(r).some(v => v === null)) throw Error('NULL_OPTION');
     if (o.drawings !== undefined) validateDrawings(o.drawings);
+    if (o.space !== undefined) {
+      const spatial = object(o.space, ['mode', 'camera', 'depth', 'thickness', 'arrangement', 'columnShape', 'frame', 'zAxis', 'interactive']);
+      booleans(spatial, ['frame', 'interactive']);
+      checkRange(spatial.depth, .08, 2);
+      checkRange(spatial.thickness, .05, 1);
+      checkOption(spatial.mode, ['volume', 'surface', 'wireframe', 'matrix'], 'INVALID_SPATIAL_MODE');
+      checkOption(spatial.arrangement, ['side-by-side', 'depth'], 'INVALID_SPATIAL_ARRANGEMENT');
+      checkOption(spatial.columnShape, ['prism', 'cylinder'], 'INVALID_SPATIAL_COLUMN_SHAPE');
+      if (hasOwn(spatial, 'camera')) {
+        const camera = object(spatial.camera, ['tilt', 'rotation', 'zoom', 'projection', 'distance']);
+        checkRange(camera.tilt, -85, 85);
+        checkRange(camera.rotation, -360, 360);
+        checkRange(camera.zoom, .6, 3);
+        checkRange(camera.distance, 1, 12);
+        checkOption(camera.projection, ['perspective', 'orthographic'], 'INVALID_SPATIAL_PROJECTION');
+      }
+      if (hasOwn(spatial, 'zAxis')) {
+        const axis = object(spatial.zAxis, ['title', 'domain', 'reversed', 'visible']);
+        strings(axis, ['title']);
+        checkTextLength(axis.title, 160, 'INVALID_SPATIAL_AXIS_TITLE');
+        booleans(axis, ['reversed', 'visible']);
+        const domain = axis.domain;
+        if (domain !== undefined && (!Array.isArray(domain) || domain.length !== 2 ||
+            !domain.every(Number.isFinite) || domain[0] >= domain[1])) throw Error('INVALID_SPATIAL_DOMAIN');
+      }
+    }
     if (o.networkEditing !== undefined) {
       const editing = object(o.networkEditing, ['keyboardStep']);
       checkRange(editing.keyboardStep, .001, .5);
@@ -878,7 +904,10 @@ export function validateOptions(options: ChartOptions, partialNumberFormats=fals
     return { status: 'ok', value: o };
   } catch (e) { return invalid(e instanceof Error ? e.message : 'INVALID_OPTIONS'); }
 }
-export type ChartPlanner = (data: PlanSpec, options: PlanOptions, ports?: ChartPlanningPorts) => ReturnType<typeof planChart>;
+export type ChartPlanner = ((data: PlanSpec, options: PlanOptions, ports?: ChartPlanningPorts) => ReturnType<typeof planChart>) &
+  Readonly<{spatial?: Readonly<{project: typeof import('@neural-charts/core').projectSpatialChart;
+    supports: typeof import('@neural-charts/core').supportsSpatialMode}>}>;
+const spatialSourceFrames = new WeakMap<object, Readonly<{key: string; frame: PlanFrame}>>();
 export function planWebChart(data: ChartData, options: ChartOptions, size: Readonly<{ width: number; height: number }>, hidden: readonly string[] = [], ports: ChartPlanningPorts = {}): ChartResult<PlanFrame> {
   const checked = validateOptions(options); if (checked.status === 'invalid') return checked;
   return planWith(planDefaultChart, data, resolveResponsive(checked.value, checked.value.width ?? size.width), size, hidden, ports);
@@ -924,6 +953,7 @@ function planFrame(planner: ChartPlanner, data: ChartData, options: ChartOptions
     const validated = optionsValidated ? {status:'ok' as const, value:options} : validateOptions(options);
     if (validated.status === 'invalid') return validated;
     const o = validated.value, { type, ...definition } = safe, layout = o.layout;
+    if (o.space && !planner.spatial?.supports(type, o.space.mode)) return invalid('SPATIAL_MODE_UNSUPPORTED_FOR_TYPE', 'options.space');
     const additionalY = safe.type === 'mixed' ? safe.axes?.additionalY : undefined;
     const additionalOptions = o.axes?.additionalY;
     if (additionalOptions?.some(option => !Array.isArray(additionalY) || !additionalY.some(axis => axis?.id === option.id))) {
@@ -1033,9 +1063,24 @@ if (layout) {
     for (const key of ['references', 'referenceBands', 'capacity', 'scales', 'hierarchy'] as const) {
       if (o[key]) (calculation as Record<string, unknown>)[key] = o[key];
     }
-    const result = planner(plan as unknown as PlanSpec, calculation, ports);
-    if (result.status === 'invalid') return result;
-    let frame = result.frame;
+    const spec = plan as unknown as PlanSpec;
+    let frame: PlanFrame;
+    if (o.space && planner.spatial) {
+      const key = JSON.stringify([calculation, layout, o.axes, o.title, o.description, o.colorAxis, o.appearance?.bandColors]);
+      const cached = spatialSourceFrames.get(safe);
+      if (cached?.key === key) frame = cached.frame;
+      else {
+        const result = planner(spec, calculation, ports);
+        if (result.status === 'invalid') return result;
+        frame = result.frame;
+        spatialSourceFrames.set(safe, {key, frame});
+      }
+      frame = planner.spatial.project(frame, spec, o.space);
+    } else {
+      const result = planner(spec, calculation, ports);
+      if (result.status === 'invalid') return result;
+      frame = result.frame;
+    }
     if (type === 'treemap' && o.appearance?.points?.length) {
       const ids = new Set(frame.observations.map(point => pointKey(point.id)));
       if (o.appearance.points.some(style => !ids.has(pointKey(style)))) return invalid('UNKNOWN_POINT_STYLE_ID', 'options.appearance.points');

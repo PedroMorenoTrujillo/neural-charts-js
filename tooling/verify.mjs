@@ -57,7 +57,8 @@ try {
           assert(!/NaN|Infinity/.test(svg.outerHTML), 'Finite geometry');
           const zoomActions = ['zoom-in', 'zoom-out', 'reset'];
           const toolbarZoom = item.options.toolbar?.actions.some(action => action === 'zoom' || zoomActions.includes(action));
-          const zoom = !!frame.viewport && (item.options.viewport?.controls !== false || toolbarZoom);
+          // Network layouts can have an internal viewport even without user-facing controls.
+          const zoom = !!frame.viewport && !!item.options.viewport && (item.options.viewport.controls !== false || toolbarZoom);
           const zoomGroups = node.querySelectorAll('[data-zoom-position]');
           assert(zoomGroups.length === (zoom ? 1 : 0), 'One zoom group when enabled');
           if (zoom) {

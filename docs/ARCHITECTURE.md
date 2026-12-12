@@ -25,7 +25,9 @@ The Angular adapter uses signals/OnPush and afterNextRender for browser ownershi
 
 ## Catalogue authority
 
-Native baseline37c6916 supplied319 pure example recipes with source hashes. the reference series inventory supplied50 target2D series. solidgauge maps to Gauge solid; Bar maps to horizontal Column.3D/maps/Gantt are excluded. Native adds useful radial, distribution and analytical variants.
+Native baseline `37c6916` supplied 319 pure example recipes with source hashes. The original reference inventory covered 50 target 2D series. It excluded 3D, maps and Gantt. Native adds radial, distribution and analytical variants.
+
+Web also supports Gantt and [spatial views](./WEB-API.md#3d). Core projects the geometry. Web manages camera input, rendering and export. Geographic maps remain separate.
 
 All319 fixtures must plan, type-check and paint through public packages. This verifies the imported baseline, not all options/interactions of the comparison baseline. The financial series and indicators remain recorded in series-reference.json; they have not been silently declared implemented or excluded from the user's broad request.
 

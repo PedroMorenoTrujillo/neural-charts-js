@@ -36,6 +36,11 @@ type Data<S> = S extends Source ? { readonly [K in keyof S as K extends keyof Ro
 } & { readonly family?: never; readonly title?: never; readonly description?: never } : never;
 /** Numeric data and stable identities. Presentation belongs to options. */
 export type ChartData = Data<Source>;
+export type ChartSpaceCamera = import('@neural-charts/core').PlanSpaceCamera;
+export type ChartSpaceOptions = import('@neural-charts/core').PlanSpaceOptions & Readonly<{
+  /** Allow pointer and keyboard camera rotation. enabled by default. */
+  interactive?: boolean;
+}>;
 export type ChartStellarData = Extract<ChartData, {type: 'stellar'}>;
 export type ChartNetworkData = Extract<ChartData, {type: 'networkgraph'}>;
 export type ChartNetworkNode = ChartNetworkData['nodes'][number];
@@ -449,6 +454,7 @@ export interface ChartOptions<T extends ChartType = ChartType> {
   readonly scales?: PlanOptions['scales'];
   readonly hierarchy?: PlanOptions['hierarchy'];
   readonly networkEditing?: ChartNetworkEditingOptions;
+  readonly space?: ChartSpaceOptions;
   readonly gantt?: ChartGanttOptions;
   readonly referenceBands?: PlanOptions['referenceBands'];
   readonly referenceBandStyles?: readonly ChartReferenceBandStyle[];
@@ -547,6 +553,10 @@ export interface ChartController {
   setViewport(value: PlanViewportValue): ChartResult<PlanViewportValue>;
   zoomBy(factor: number): ChartResult<PlanViewportValue>;
   resetViewport(): ChartResult<PlanViewportValue>;
+  /** Change the camera of a chart with space configured. Keeps source data and selection. */
+  setSpaceCamera(camera: ChartSpaceCamera): ChartResult<number>;
+  resetSpaceCamera(): ChartResult<number>;
+  getSpaceCamera(): ChartSpaceCamera | undefined;
   exportSvg(options?: import('./export-layout.js').SvgExportOptions): string;
   exportCsv(options?: import('./export.js').CsvExportOptions): ChartResult<string>;
   exportPng(options?: import('./export.js').PngExportOptions): Promise<Blob>;

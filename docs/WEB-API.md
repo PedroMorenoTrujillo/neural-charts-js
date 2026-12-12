@@ -1,5 +1,43 @@
 # Web consumption contract
 
+## 3D
+
+Set `options.space` to enable 3D in Web, Angular, React or Vue. Omit it for 2D. Keep the family's data format. Use `z` for scatter depth and `spatialZ` for bubble depth because bubble `z` sets size.
+
+Activa la vista 3D con `options.space` en Web, Angular, React o Vue. Omite la propiedad para volver a 2D. Se conserva el formato de datos de cada familia. La profundidad se indica con `z` en dispersión y con `spatialZ` en burbujas, donde `z` determina el tamaño.
+
+| `space.mode` | Supported types / Tipos compatibles |
+| --- | --- |
+| `volume` (default / por defecto) | `column`, `bar`, `columnrange`, `columnpyramid`, `histogram`, `waterfall`, `area`, `areaspline`, `arearange`, `areasplinerange`, `pie`, `donut`, `variablepie`, `funnel`, `pyramid`, `scatter`, `bubble` |
+| `surface`, `wireframe` | `contour` |
+| `matrix` | `heatmap` |
+
+```ts
+import type {ChartSpaceOptions} from '@neural-charts/web';
+
+const space: ChartSpaceOptions = {
+  mode: 'volume',
+  camera: {tilt: 18, rotation: -12, zoom: 1, projection: 'perspective', distance: 2.8},
+  interactive: true,
+};
+```
+
+- **Camera** — Drag or press Alt + arrows to rotate. Alt + plus/minus zooms and Alt + 0 resets the view. Angles are in degrees. Use `orthographic` to remove perspective. `interactive: false` disables camera gestures and shortcuts. SVG and PNG preserve the active view. CSV keeps the original data.
+- **Cámara** — Arrastra o pulsa Alt + flechas para girar. Alt + más/menos ajusta el zoom y Alt + 0 recupera la vista inicial. Los ángulos se expresan en grados. Usa `orthographic` para eliminar la perspectiva. `interactive: false` desactiva los gestos y atajos de cámara. SVG y PNG conservan la vista activa. CSV mantiene los datos originales.
+
+| Option / Opción | Meaning | Uso |
+| --- | --- | --- |
+| `depth` | Fraction of the smaller plot dimension | Fracción de la dimensión menor del área de dibujo |
+| `thickness` | Fraction of the available depth | Fracción de la profundidad disponible para el sólido |
+| `arrangement` | `side-by-side` or `depth` | Series contiguas o separadas en profundidad |
+| `columnShape` | `prism` or `cylinder` | Columnas prismáticas o cilíndricas |
+| `frame` | Show the reference frame | Mostrar el marco de referencia |
+| `zAxis` | `title`, `domain`, `reversed`, `visible` | Título, dominio, sentido y visibilidad del eje de profundidad |
+
+Web's `ChartController` exposes `getSpaceCamera()` (undefined in 2D), `setSpaceCamera({rotation: 35})` (partial update) and `resetSpaceCamera()`. The `neural-chart-camera-change` event carries the applied camera in `detail`. For declarative updates replace `options.space.camera` immutably.
+
+En Web, `getSpaceCamera()` devuelve la cámara actual o `undefined` en 2D. `setSpaceCamera({rotation: 35})` modifica solo el giro y `resetSpaceCamera()` recupera la cámara inicial. El evento `neural-chart-camera-change` entrega la cámara aplicada en `detail`. En las integraciones declarativas, actualiza `options.space.camera` creando un objeto nuevo.
+
 ## Stellar
 
 Use `ChartStellarData` (`type: 'stellar'`) with one or more
@@ -403,6 +441,8 @@ Add `ChartToolbarAction.Pdf` to `toolbar.actions` to enable PDF downloads in JS/
 Domain callbacks are `onPointActivate`, `onSelectionChange`, `onHiddenSeriesChange`, `onViewportChange`, and `onDiagnostic`. They contain logical identities and values, never business state encoded in a DOM Event. With `selectedPoints`, `hiddenSeriesIds`, or `viewport.value` supplied, the consumer owns that applied state: events are proposals. Rejected proposals do not self-apply. Without those inputs, the owner manages the corresponding local state.
 
 ## Interaction
+
+Set `options.viewport` to enable zoom controls on a compatible chart. A layout can have an internal viewport without showing any zoom buttons.
 
 Keyboard: arrows traverse observations/series, Home/End choose endpoints, Enter/Space activates, Escape closes detail, `+`/`-` zoom, and `0` resets when viewport is available. Set `ChartToolbarAction.Zoom` in `toolbar.actions` to place the three icon buttons together. By default the slider is hidden. The magnifiers and the `+`/`-` keys change the applied zoom by 1×, from 1× to at most 20×, subject to the chart’s domain. Reset returns to 1×.
 

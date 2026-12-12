@@ -1,7 +1,8 @@
 import { transformPlanViewport, preparePlanRegionHit } from '@neural-charts/core';
 import type { PlanFrame, PlanObservation, PlanViewportIntent, PlanViewportState, PlanViewportValue } from '@neural-charts/core';
 import { ChartDownloadFormat, ChartDownloadMenuPosition, ChartToolbarAction, ChartZoomPosition } from './types.js';
-import type { ChartController, ChartData, ChartOptions, ChartMountOptions, ChartPointId, ChartResult } from './types.js';
+import type { ChartController, ChartData, ChartOptions, ChartMountOptions, ChartPointId, ChartResult, ChartSpaceCamera } from './types.js';
+import {spatialInteraction} from './spatial-interaction.js';
 import { graphGroupData, invalid, planWith, planWithValidatedOptions, snapshot, validateOptions, type ChartPlanner } from './planning.js';
 import { chartDescription, chartSvg, hasSideLegend, plotBounds, plotSize, pathData, svgNamespace, parallelPlotWidth } from './svg.js';
 import {createGanttDensePainter} from './gantt-dense-layer.js';
@@ -156,6 +157,29 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   const title = element('h2', 'font-size:18px;line-height:1.4;margin:0 0 6px;font-weight:600');
   const description = element('p', 'font-size:13px;line-height:1.5;margin:0 0 12px');
   const drawing = element('div', 'min-width:0');
+  let defaultSpaceCamera: ChartSpaceCamera | undefined;
+  const spaceCamera = (): ChartSpaceCamera | undefined => {
+    if (!options.space) return undefined;
+    const circular = data.type === 'pie' || data.type === 'donut' || data.type === 'variablepie';
+    const stage = data.type === 'funnel' || data.type === 'pyramid';
+    const defaults = circular ? {tilt: 52, rotation: 0} : stage ? {tilt: 18, rotation: -12} : {tilt: 27, rotation: -28};
+    return {...defaults, zoom: 1, projection: 'perspective', distance: 2.8, ...options.space.camera};
+  };
+  function notifySpaceCamera(): void {
+    if (!destroyed) root.dispatchEvent(new win.CustomEvent('neural-chart-camera-change', {detail: spaceCamera(), bubbles: true, composed: true}));
+  }
+  function applySpaceCamera(camera: ChartSpaceCamera, reset = false, notify = true): ChartResult<number> {
+    const space = baseOptions.space;
+    if (!space) return invalid('SPATIAL_CAMERA_UNAVAILABLE', 'options.space');
+    let update: ChartSpaceCamera;
+    try { update = snapshot(camera); } catch { return invalid('INVALID_SPATIAL_CAMERA', 'options.space.camera'); }
+    const result = commit(data, {...baseOptions, space: {...space, camera: reset ? update : {...space.camera, ...update}}});
+    if (result.status === 'ok' && notify) notifySpaceCamera();
+    return result;
+  }
+  const spaceGestures = spatialInteraction(drawing, win, () => options.space?.interactive === false ? undefined : spaceCamera(),
+    (camera, notify) => { applySpaceCamera(camera, false, notify); },
+    () => { applySpaceCamera(defaultSpaceCamera ?? {}, true); }, notifySpaceCamera);
   const legend = element('div', 'display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:8px;align-content:start;min-width:0');
   const plotRegion = element('div', 'min-width:0');
   const rowScroll = element('div', 'min-width:0');
@@ -522,6 +546,12 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   }
   function pointMeasurements(o: PlanObservation): string {
     const labels = messages(options.locale, options.messages), format = valueFormatter(options, o.valueAxis, o.valueAxisId);
+    if (o.zValue !== undefined) {
+      const field = (name: string, value: number | undefined) => value === undefined ? [] : [name + ': ' + displayNumber(value)];
+      const surface = frame.space?.mode === 'surface' || frame.space?.mode === 'wireframe';
+      return [...field(options.axes?.x?.title ?? 'X', o.xValue), ...field(options.axes?.y?.title ?? 'Y', surface ? o.yValue : o.value),
+        ...field(options.space?.zAxis?.title ?? 'Z', o.zValue), ...field(labels.size, o.sizeValue)].join(' · ');
+    }
     const range = (low: number, high: number) => format(low) + ' – ' + format(high);
     const reading = frame.gaugeComposition?.readings.find(entry => entry.id === o.id.seriesId);
     if (reading) {
@@ -720,7 +750,13 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const networkHelp = options.locale === 'es'
       ? 'Para mover el nodo activo, pulsa Alt y Mayús junto con una flecha.'
       : 'To move the active node, press Alt and Shift with an arrow key.';
-    help.textContent = options.accessibility?.keyboard === false ? '' : networkKeys ? labels.help + ' ' + networkHelp : labels.help;
+    const spatialKeys = frame.space && options.space?.interactive !== false;
+    const cameraHelp = options.locale === 'es' ? 'Alt y flechas gira la vista. Alt con + o − cambia el zoom. Alt y 0 restablece la cámara.' :
+      'Use Alt with the arrow keys to rotate, Alt with + or − to zoom, and Alt with 0 to reset the camera.';
+    help.textContent = options.accessibility?.keyboard === false ? '' : networkKeys ? labels.help + ' ' + networkHelp :
+      spatialKeys ? labels.help + ' ' + cameraHelp : labels.help;
+    drawing.style.cursor = spatialKeys ? spaceGestures.dragging() ? 'grabbing' : 'grab' : '';
+    drawing.style.touchAction = spatialKeys ? 'none' : '';
     if (networkKeys) root.setAttribute('aria-keyshortcuts', 'Alt+Shift+ArrowUp Alt+Shift+ArrowDown Alt+Shift+ArrowLeft Alt+Shift+ArrowRight');
     else root.removeAttribute('aria-keyshortcuts');
     if (options.networkEditing && !networkEditor && features.networkEditor) {
@@ -761,7 +797,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const drawingKey = JSON.stringify([
       options.unit, options.theme, options.direction, options.themeTokens, options.locale, options.messagesLocale, options.messages,
       options.width, options.height, options.formatting, options.layout, options.appearance,
-      options.axes, options.colorAxis, options.referenceBandStyles, options.referenceLabels,
+      options.axes, options.colorAxis, options.space, options.referenceBandStyles, options.referenceLabels,
       options.referenceStyles, options.annotations, options.drawings,
       options.viewport?.axisZoom, options.accessibility?.keyboard,
       options.tooltip?.showMissing === true && options.tooltip.enabled !== false,
@@ -882,8 +918,13 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (result.status === 'invalid') mount.onDiagnostic?.(result.diagnostic);
   }
   function update(d: ChartData, o: ChartOptions | undefined, c: ChartContentPorts | undefined, replaceContent: boolean): ChartResult<number> {
+    const previousData = data;
+    const hadSpace = !!baseOptions.space;
     const result = commit(d, o ?? baseOptions, c, replaceContent, o !== undefined && !viewportControlled);
-    if (result.status === 'ok' && o !== undefined) viewportControlled = o.viewport?.value !== undefined;
+    if (result.status === 'ok' && o !== undefined) {
+      viewportControlled = o.viewport?.value !== undefined;
+      if (!hadSpace || previousData !== data || !baseOptions.space) defaultSpaceCamera = baseOptions.space?.camera;
+    }
     return result;
   }
   function performCommit(nextData: ChartData, nextOptions: ChartOptions,nextContent?:ChartContentPorts,replaceContent=false,retainEditWindow=false,ownedViewportChange=false): ChartResult<number> {
@@ -934,7 +975,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       }
     }
     let h = o.hiddenSeriesIds ?? hidden; const describeGeometry = () => JSON.stringify([dimensions, o.layout, h, o.viewport, o.references, o.referenceBands, o.capacity,
-      o.scales, o.hierarchy, ganttOptionsRevision, requestedRow, o.colorAxis, o.appearance?.centerName, o.appearance?.bandColors, (next.type === 'pareto' || graphGroupData(next)) && o.locale === 'es']);
+      o.scales, o.hierarchy, ganttOptionsRevision, requestedRow, o.colorAxis, o.space, o.appearance?.centerName, o.appearance?.bandColors, (next.type === 'pareto' || graphGroupData(next)) && o.locale === 'es']);
     let geometry = describeGeometry();
     let result = next === data && geometry === lastGeometry ? { status: 'ok' as const, value: { ...frame, title: o.title ?? 'Chart', description: o.description ?? '', unit: o.unit ?? '' } } : prepareFrame(h);
     if (result.status === 'invalid' && o.hiddenSeriesIds === undefined && h.length) {
@@ -973,7 +1014,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     colorsByPoint = pointColors(options, data);
     if (changed) {
     clearInteractionIndices();
-    regionHit = frame.family === 'contour' || frame.family === 'gantt' ? undefined : preparePlanRegionHit(frame);
+    regionHit = frame.space || frame.family === 'contour' || frame.family === 'gantt' ? undefined : preparePlanRegionHit(frame);
     seriesRanks = new Uint32Array(frame.observations.length);
     // Only an existing uncontrolled selection needs reconciliation against the
     // full source. Empty/applied selections must not index every offscreen datum.
@@ -1109,7 +1150,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       return nearest;
     }
     // A filled region uses its exact SVG target. Blank space is not a datum.
-    if (frame.mixedNumeric || exactPointerFamilies.has(frame.family)) return;
+    if (frame.space || frame.mixedNumeric || exactPointerFamilies.has(frame.family)) return;
     const position = plotPosition(e);
     if (!position) return;
     const {x, y} = position;
@@ -1173,6 +1214,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (Number.isSafeInteger(value) && cell?.painted && cell.value === null) return value;
   }
   const move = (e: PointerEvent) => {
+    if (spaceGestures.move(e)) return;
     if (e.pointerType === 'touch' || destroyed || gestures?.active() || networkEditor?.active()) return;
     const missing = missingTarget(e);
     const next = missing === undefined ? locate(e, true)?.id : undefined;
@@ -1215,6 +1257,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       return;
     }
     if (!drawing.contains(event.target as Node)) return;
+    if (spaceGestures.consumeClick()) return;
     const missing = missingTarget(event);
     if (missing !== undefined) {
       activeMissing = missing;
@@ -1256,6 +1299,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       return;
     }
     if (options.accessibility?.keyboard === false) return;
+    if (event.target === root && spaceGestures.key(event)) return;
     if (event.target === root && networkEditor?.keyboard(event, point(), options.networkEditing?.keyboardStep ?? .02)) return;
     if (event.target === root && frame.viewport && options.viewport && options.viewport.pan !== false && event.shiftKey
         && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
@@ -1342,8 +1386,11 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     commitInteraction();
   }
   const passive = {passive: true};
-  const removeListeners = bindListeners([
+  const removeChartListeners = bindListeners([
     [ganttColumns, 'input', scrollGanttColumns],
+    [drawing, 'pointerdown', spaceGestures.down],
+    [drawing, 'pointerup', spaceGestures.end],
+    [drawing, 'pointercancel', spaceGestures.end],
     [drawing, 'pointermove', move],
     [drawing, 'pointerleave', leave],
     [detail, 'pointerleave', leave],
@@ -1356,6 +1403,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     [root, 'keydown', key],
     [table, 'toggle', tableToggled],
   ]);
+  const removeListeners = () => { spaceGestures.destroy(); removeChartListeners(); };
   win.addEventListener('scroll', scrollDetail, passive);
   win.addEventListener('resize', scrollDetail, passive);
   const observer = new win.ResizeObserver(() => { const width = measureHost(); if (Math.abs(width - observedWidth) < .5) return; observedWidth = width; if (!raf && !destroyed) raf = win.requestAnimationFrame(() => { raf = 0; if (!destroyed) commitInteraction(); }); }); observer.observe(host);
@@ -1550,6 +1598,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (result.status === 'invalid') throw Error(result.diagnostic.message);
     return new win.Blob([result.value], {type:'text/csv;charset=utf-8'});
   }
+  defaultSpaceCamera = baseOptions.space?.camera;
   return { status: 'ok', value: {
     update(d, o, c) { return update(d, o, c, arguments.length >= 3); }, getFrame: () => frame, getSelection: () => selection, getHiddenSeriesIds: () => hidden,
     updateOptions(o,c) { return update(data, o, c, arguments.length >= 2); },
@@ -1557,6 +1606,9 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     setViewport(value){return proposeViewport(value,true);},
     zoomBy(factor){return applyViewport({type:'zoom',factor});},
     resetViewport(){return applyViewport(viewportActions.reset);},
+    getSpaceCamera: spaceCamera,
+    setSpaceCamera: applySpaceCamera,
+    resetSpaceCamera(){return applySpaceCamera(defaultSpaceCamera ?? {}, true);},
     exportSvg(settings={}){return serialize(settings);},
     exportCsv: settings => destroyed ? invalid('DESTROYED') : exportChartCsv(data, settings),
     exportPng,
