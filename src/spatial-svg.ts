@@ -1,4 +1,5 @@
-import type {PlanFrame, PlanObservation} from '@neural-charts/core';
+import {spatialLabels} from './spatial-labels.js';
+import type {PlanFrame} from '@neural-charts/core';
 import type {ChartOptions, ChartPointId} from './types.js';
 import {escapeXml} from './xml.js';
 import {pointKey} from './identity.js';
@@ -19,7 +20,7 @@ function shade(color: string, value: number): string {
 }
 
 export function spatialSvgLayers(frame: PlanFrame, options: ChartOptions, id: string, colorsByPoint: ReadonlyMap<string, string>,
-    active?: ChartPointId, selected: readonly ChartPointId[] = []): string {
+    left: number, active?: ChartPointId, selected: readonly ChartPointId[] = []): string {
   const scene = frame.space!;
   const tokens = themeTokens(options), series = seriesStyles(options);
   const observations = new Map(frame.observations.map((observation, index) => [pointKey(observation.id), index]));
@@ -68,34 +69,16 @@ export function spatialSvgLayers(frame: PlanFrame, options: ChartOptions, id: st
   shapes.sort((a, b) => b.depth - a.depth);
   const defs = [...gradients].map(([color, gradient]) =>
     `<radialGradient id="${gradient}" cx="34%" cy="28%" r="74%"><stop stop-color="${escapeXml(shade(color, .47))}"/><stop offset="70%" stop-color="${escapeXml(color)}"/><stop offset="100%" stop-color="${escapeXml(shade(color, -.31))}"/></radialGradient>`).join('');
-  const text = (x: number, y: number, value: string, size = 11) =>
-    `<text x="${n(x)}" y="${n(y)}" text-anchor="middle" fill="${escapeXml(tokens.muted)}" stroke="${escapeXml(tokens.background)}" stroke-width="3" paint-order="stroke" font-size="${size}">${escapeXml(value)}</text>`;
-  const used: {x: number; y: number; width: number}[] = [];
-  function label(x: number, y: number, value: string): string {
-    const width = Math.min(140, value.length * 6 + 8);
-    if (x + width / 2 < 0 || x - width / 2 > frame.width || y < 0 || y > frame.height + 12 ||
-        used.some(other => Math.abs(x - other.x) < (width + other.width) / 2 && Math.abs(y - other.y) < 14)) return '';
-    used.push({x, y, width});
-    return text(x, y, value.length > 23 ? value.slice(0, 22) + '…' : value);
-  }
+  const labels = spatialLabels(frame,options,left);
   const format = numberFormatter(options);
-  const formatDepth = new Intl.NumberFormat(options.locale, {maximumFractionDigits: 2});
-  const axes = scene.labels.map(item => {
-    if (item.axis !== 'z' && options.axes?.[item.axis]?.visible === false) return '';
-    const raw = item.axis === 'z' ? formatDepth.format(Number(item.label)) : item.label;
-    return label(item.x + (item.axis === 'y' ? (valueColored ? 17 : -12) : item.axis === 'z' ? (valueColored ? -13 : 13) : 0), item.y + (item.axis === 'y' ? 1 : 13), raw);
-  }).join('');
-  const titleX = options.axes?.x?.visible !== false ? options.axes?.x?.title : undefined;
-  const titleY = options.axes?.y?.visible !== false ? options.axes?.y?.title : undefined;
-  const titleZ = options.space?.zAxis?.visible !== false ? options.space?.zAxis?.title : undefined;
-  const titles = [titleX, titleY, titleZ].filter(Boolean).join(' · ');
   const stage = frame.family === 'pyramid' || frame.family === 'funnel';
-  const dataLabels = options.appearance?.dataLabels ? frame.observations.slice(0, options.appearance.labelLimit ?? 48)
-    .map((item: PlanObservation) => {
-      if (stage && !item.hit) return '';
-      return label(item.x, item.y + (stage ? 4 : -8), format(item.value));
-    }).join('') : '';
+  if (options.appearance?.dataLabels) {
+    for (const item of frame.observations.slice(0, options.appearance.labelLimit ?? 48)) {
+      if (stage && !item.hit) continue;
+      labels.addValue(item.x, item.y + (stage ? 0 : -12), format(item.value));
+    }
+  }
   return `<defs>${defs}<clipPath id="${id}-space-clip"><rect x="-2" y="-2" width="${frame.width + 4}" height="${frame.height + 4}"/></clipPath></defs>` +
     `<g data-layer="marks" clip-path="url(#${id}-space-clip)"><g data-layer="geometry">${shapes.map(shape => shape.markup).join('')}</g></g>` +
-    `<g data-spatial-axis-labels="" pointer-events="none">${axes}${dataLabels}${titles ? text(frame.width / 2, frame.height + 13, titles, 12) : ''}</g>`;
+    `<g data-spatial-axis-labels="" pointer-events="none">${labels.markup()}</g>`;
 }
