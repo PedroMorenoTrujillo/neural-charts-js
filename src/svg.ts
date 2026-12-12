@@ -1,3 +1,4 @@
+import {circleSlot, type circleBatches} from './circle-drawing.js';
 import {spatialMargin} from './spatial-labels.js';
 import { heatmapBackdropSvg } from './heatmap-backdrop.js';
 import { heatmapRasterBar, heatmapRasterSvg } from './heatmap-raster.js';
@@ -218,7 +219,7 @@ export function plotBounds(frame: PlanFrame, options: ChartOptions) {
   return {...inset, width: frame.width + inset.left + inset.right, height: frame.height + inset.top + inset.bottom};
 }
 
-export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: string, active?: ChartPointId, selection: readonly ChartPointId[] = [], resources?: SvgPathResources, custom?:ChartContentPorts, targets?:ChartSvgContentTargets, colorsByPoint = pointColors(options), paintDenseGantt?: GanttDensePainter): string {
+export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: string, active?: ChartPointId, selection: readonly ChartPointId[] = [], resources?: SvgPathResources, custom?:ChartContentPorts, targets?:ChartSvgContentTargets, colorsByPoint = pointColors(options), paintDenseGantt?: GanttDensePainter, liveIndices?: ReadonlyMap<string, number>, batches?: ReturnType<typeof circleBatches>): string {
   if (frame.space) {
     const {left, top, width, height} = plotBounds(frame, options);
     const id = escapeXml(instanceId);
@@ -304,7 +305,7 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
   if (cellPaints.size) for (const point of frame.observations) { const paint = cellPaints.get(pointKey(point.id)); if (paint) annotationPaints.set(JSON.stringify([point.id.seriesId, point.x, point.y]), paint); }
   const singletons = frame.series.some(s => s.commands && (!['line', 'area', 'spline', 'areaspline'].includes(family) || s.commands.length <= 1));
   const individualMarks = singletons || !!options.annotations?.length || frame.series.some(s => s.bars?.length || s.circles?.length || s.cells?.length || s.pictorialFills?.length || s.textGlyphs?.length || s.parts?.some(p => p.bars?.length));
-  let indices: Map<string, number> | undefined;
+  let indices = liveIndices;
   const observationIndices = () => indices ??= new Map(frame.observations.map((point, index) => [pointKey(point.id), index]));
   const verticalGantt = frame.ganttRows?.orientation === 'vertical';
   const heatmapPaint = appearance?.heatmapInterpolation === 'bilinear' ? heatmapInterpolation(frame, id + '-heatmap') : '';
@@ -773,6 +774,7 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
       svg += `<path data-gantt-dependencies="${count}" aria-hidden="true" pointer-events="none" d="${routes}" fill="none" stroke="${muted}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>`;
     }
   }
+  let batchIndex = 0;
   for (const s of frame.series) {
     const mixedLayer = numericLayers?.get(s.id);
     const layerAttributes = mixedLayer === 'polygon' ? ' data-mixed-layer="polygon" pointer-events="none" aria-hidden="true"'
@@ -909,7 +911,9 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
     for (const part of s.parts ?? []) {
       const dash = componentDash(family, part.key) ?? (part.dash === 'dashed' ? '5 3' : part.dash === 'dotted' ? '2 3' : '');
       if (part.commands) svg += `<path data-part="${escapeXml(part.key)}" ${path(part.commands)} fill="${part.fill ? gradientPaint ?? paint : 'none'}"${part.fill ? ` fill-opacity="${num(part.opacity ?? .15)}"` : ''} stroke="${part.fill ? 'none' : paint}" stroke-width="${num(appearance?.lineWidth ?? 1.8)}"${dash ? ` stroke-dasharray="${dash}"` : ''}/>`; for (const b of part.bars ?? []) svg += bar(b); }
-    for (const c of s.circles ?? []) {
+    if (batches && s.circles?.length) {
+      svg += circleSlot(batches, batchIndex++, fillPaint, family === 'scatter' ? style : undefined);
+    } else for (const c of s.circles ?? []) {
       const attributes = observation(s.id, c.pointId) +
         (frame.stellar && c.pointId ? ` data-stellar-bubble="${escapeXml(c.pointId)}"` :
           s.polarMark === 'bubble' && c.pointId ? ` data-polar-bubble="${escapeXml(c.pointId)}"` : '');
