@@ -6,6 +6,8 @@
 
 TypeScript-source, JavaScript-distribution SVG renderer over the shared npm `@neural-charts/core` calculation engine. The renderer runs directly in JavaScript applications and is also used by the separate Angular adapter. Mathematical scales, layouts and derivations belong to Core.
 
+[3D views and camera controls · Vistas 3D y controles de cámara](./docs/WEB-API.md#3d)
+
 ## Installation
 
 Use compatible Node.js tooling starting at 22.22.3. npm installs `@neural-charts/core` as a dependency.

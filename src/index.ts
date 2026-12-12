@@ -46,3 +46,4 @@ export type { ChartGanttSymbolCommand, ChartGanttTaskSymbol, ChartGanttVectorSym
 export type { ChartGanttTimelineOptions, ChartGanttTimelineLevel, ChartGanttTimelineUnit } from './types.js';
 export type { ChartGanttTableStyle, ChartGanttTableRowStyle } from './types.js';
 export type { ChartData, ChartGanttData, ChartGanttOptions, ChartGanttColumn, ChartGanttNavigatorOptions, ChartGanttEditingOptions, ChartGanttTaskEdit, ChartOptions, ChartZoomOptions, ChartLayoutOptions, ChartPlanningPorts, ChartType, ChartResult, ChartDiagnostic, ChartMountOptions, ChartController, ChartPointId, PlanFrame, PlanObservation } from './types.js';
+export type { ChartSpaceCamera, ChartSpaceOptions } from './types.js';

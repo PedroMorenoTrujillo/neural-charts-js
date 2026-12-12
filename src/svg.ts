@@ -214,6 +214,14 @@ export function plotBounds(frame: PlanFrame, options: ChartOptions) {
 }
 
 export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: string, active?: ChartPointId, selection: readonly ChartPointId[] = [], resources?: SvgPathResources, custom?:ChartContentPorts, targets?:ChartSvgContentTargets, colorsByPoint = pointColors(options), paintDenseGantt?: GanttDensePainter): string {
+  if (frame.space) {
+    const {left, top, width, height} = plotBounds(frame, options);
+    const id = escapeXml(instanceId);
+    const title = custom?.title ? contentText(custom, 'title', titleContext(frame, options.locale, options.title ?? frame.title)) : options.title ?? frame.title;
+    return `${svgOpening(width, height, options.messagesLocale ?? options.locale, id, 'svg')} data-spatial-chart="${frame.space.mode}" style="display:block;width:${width}px;max-width:100%;height:auto;margin-inline:auto;font-family:${systemFontFamily};background:${escapeXml(themeTokens(options).background)}">` +
+      `<title id="${id}-svg-title">${escapeXml(title)}</title><desc id="${id}-svg-desc">${escapeXml(chartDescription(options, frame.description))}</desc>` +
+      `<g transform="translate(${left},${top})">${spatialSvgLayers(frame, options, id, colorsByPoint, active, selection)}</g></svg>`;
+  }
   const {appearance, axes, direction = 'ltr'} = options;
   const {family} = frame;
   const sunburst = family === 'sunburst';
@@ -1270,3 +1278,4 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
   }
   return svg + '</g></svg>';
 }
+import {spatialSvgLayers} from './spatial-svg.js';
