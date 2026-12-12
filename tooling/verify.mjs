@@ -8,6 +8,7 @@ import { gzipSync, brotliCompressSync } from 'node:zlib';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 import { chromium, firefox, webkit } from '@playwright/test';
+import { checkCircleUpdates } from './check-circle-updates.mjs';
 import { catalog } from './catalog.mjs';
 import {packWeb, resolveCoreCandidate} from './pack-web.mjs';
 
@@ -90,6 +91,7 @@ try {
         await page.evaluate(() => { current.destroy(); current.destroy(); if (document.querySelector('[data-nc-web]') || !document.getElementById('foreign')) throw Error('Ownership cleanup'); });
         checks.push(check);
       }
+      await page.evaluate(checkCircleUpdates);
       const resources = await page.evaluate(() => {
         const host = document.getElementById('host'), item = NC.cases.find(c => c.family === 'line' && c.id === 'basic'), NativeRO = window.ResizeObserver, request = window.requestAnimationFrame, cancel = window.cancelAnimationFrame;
         let observers = 0, late = 0; const frames = new Set();

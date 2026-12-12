@@ -1,3 +1,4 @@
+import {circleBatches, expandCircles, moveCircles, type CircleDrawing} from './circle-drawing.js';
 import { transformPlanViewport, preparePlanRegionHit } from '@neural-charts/core';
 import type { PlanFrame, PlanObservation, PlanViewportIntent, PlanViewportState, PlanViewportValue } from '@neural-charts/core';
 import { ChartDownloadFormat, ChartDownloadMenuPosition, ChartToolbarAction, ChartZoomPosition } from './types.js';
@@ -124,6 +125,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   let tableData: ChartData | undefined, tableHidden = '', tableLocale: ChartOptions['locale'];
   let tableMessages: ChartOptions['messages'];
   let tablePage: ((delta: number) => void) | undefined;
+  let circleDrawing: CircleDrawing | undefined;
   let renderedPaths = new Map<readonly import('@neural-charts/core').PlanCommand[], SVGPathElement[]>();
   let hidden: readonly string[] = [], selection: readonly ChartPointId[] = [], active: ChartPointId | undefined, viewportControlled = false;
   let activeMissing: number | undefined;
@@ -145,6 +147,40 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   function clearInteractionIndices(): void {
     for (const index of interactionIndices) index.clear();
     continuousHover = undefined;
+    regionHit = undefined;
+    navigationGroups = [];
+    seriesRanks = new Uint32Array(0);
+  }
+  // Many updates are never interacted with. Build derived indices once per
+  // frame, only for the input method that actually needs them.
+  function prepareNavigation(): void {
+    if (navigationSeries.size || !frame.observations.length) return;
+    seriesRanks = new Uint32Array(frame.observations.length);
+    frame.observations.forEach((o, i) => {
+      if (o.group) {
+        let peers = observationGroups.get(o.group.key);
+        if (!peers) observationGroups.set(o.group.key, peers = []);
+        peers.push(o);
+      } else if (!navigationUngrouped.has(o.id.seriesId)) {
+        navigationUngrouped.set(o.id.seriesId, o);
+      }
+      let series = navigationSeries.get(o.id.seriesId);
+      if (!series) navigationSeries.set(o.id.seriesId, series = []);
+      seriesRanks[i] = series.length;
+      series.push(o);
+    });
+    navigationGroups = [...navigationSeries.keys()];
+  }
+  function preparePointerGrid(): void {
+    if (index.size) return;
+    frame.observations.forEach((o, i) => {
+      const x = Math.floor(o.x / 32), y = Math.floor(o.y / 32);
+      let row = index.get(x);
+      if (!row) index.set(x, row = new Map());
+      let bucket = row.get(y);
+      if (!bucket) row.set(y, bucket = []);
+      bucket.push(i);
+    });
   }
   const syncKey = (o: PlanObservation, fallback?: string) => o.group?.key ?? (o.xValue !== undefined ? 'x:' + o.xValue : fallback ?? pointKey(o.id));
   const publishActive = () => { const o = point(); channel?.emit(o ? { id: o.id, key: syncKey(o) } : undefined); };
@@ -256,11 +292,21 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const targets:ChartSvgContentTargets|undefined=content?.axisLabel?.render||content?.dataLabel?.render?new Map():undefined;
     let dense: ReturnType<typeof createGanttDensePainter>;
     const ganttPainter = features.ganttPainter;
-    const parser = new win.DOMParser(), parsed = parser.parseFromString(chartSvg(frame, options, id, undefined, [], resources,content,targets,colorsByPoint,
-      ganttPainter ? (...args) => (dense ??= ganttPainter(doc, frame))?.paint(...args) ?? false : undefined), 'image/svg+xml');
+    const batches = content ? undefined : circleBatches(frame, options);
+    const template = chartSvg(frame, options, id, undefined, [], resources,content,targets,colorsByPoint,
+      ganttPainter ? (...args) => (dense ??= ganttPainter(doc, frame))?.paint(...args) ?? false : undefined,
+      observationIndices, batches);
+    if (destroyed) return;
+    if (batches && !resources.size && circleDrawing && moveCircles(circleDrawing, template, batches)) {
+      circleDrawing = {...circleDrawing, batches};
+      return;
+    }
+    const markup = batches ? expandCircles(template, batches) : template;
+    const parsed = new win.DOMParser().parseFromString(markup, 'image/svg+xml');
     if(destroyed)return;
     if (parsed.querySelector('parsererror')) throw Error('INVALID_SERIALIZED_SVG');
     const next = doc.adoptNode(parsed.documentElement), paths = new Map<readonly import('@neural-charts/core').PlanCommand[], SVGPathElement[]>();
+    circleDrawing = batches && !resources.size ? {template, batches, nodes: next.querySelectorAll<SVGCircleElement>('circle[data-observation]')} : undefined;
     if (dense) next.querySelector('[data-nc-gantt-raster]')?.append(dense.canvas);
     // Keep the accessible SVG name without showing a native title over the data tooltip.
     const svgTitle = next.firstElementChild!;
@@ -445,6 +491,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       return;
     }
     if (!o) { releaseContent(detail);status.textContent = hasVisibleChartData() ? '' : labels.empty; return; }
+    if (o.group && options.tooltip?.content === 'shared') prepareNavigation();
     const peers = o.group && options.tooltip?.content === 'shared' ? observationGroups.get(o.group.key) : undefined;
     const rows: ChartTooltipRow[] | undefined = peers?.length ? peers.map(point => ({
       seriesId: point.id.seriesId,
@@ -1014,8 +1061,6 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     colorsByPoint = pointColors(options, data);
     if (changed) {
     clearInteractionIndices();
-    regionHit = frame.space || frame.family === 'contour' || frame.family === 'gantt' ? undefined : preparePlanRegionHit(frame);
-    seriesRanks = new Uint32Array(frame.observations.length);
     // Only an existing uncontrolled selection needs reconciliation against the
     // full source. Empty/applied selections must not index every offscreen datum.
     const reconcileSelection=options.selectedPoints===undefined&&selection.length>0&&
@@ -1032,27 +1077,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       observationIndices.set(key, i);
       valid?.add(key);
       if (mount.synchronization) observationsBySyncKey.set(syncKey(o, key), o);
-      if (o.group) {
-        let peers = observationGroups.get(o.group.key);
-        if (!peers) observationGroups.set(o.group.key, peers = []);
-        peers.push(o);
-      } else if (!navigationUngrouped.has(o.id.seriesId)) {
-        navigationUngrouped.set(o.id.seriesId, o);
-      }
-      let series = navigationSeries.get(o.id.seriesId);
-      if (!series) navigationSeries.set(o.id.seriesId, series = []);
-      seriesRanks[i] = series.length;
-      series.push(o);
-      if (!regionHit && frame.family !== 'contour' && frame.family !== 'gantt' && !frame.heatmapLayout?.raster) {
-        const x = Math.floor(o.x / 32), y = Math.floor(o.y / 32);
-        let row = index.get(x);
-        if (!row) index.set(x, row = new Map());
-        let bucket = row.get(y);
-        if (!bucket) row.set(y, bucket = []);
-        bucket.push(i);
-      }
     });
-    navigationGroups = [...navigationSeries.keys()];
     selection = options.selectedPoints ?? (reconcileSelection
       ? Object.freeze(selection.filter(id => valid?.has(pointKey(id)) || standalone?.has(id.pointId))) : selection);
     }
@@ -1143,6 +1168,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       const position = fit ? plotPosition(e) : undefined;
       if (!fit || !position) return;
       let nearest: PlanObservation | undefined, distance = Infinity;
+      prepareNavigation();
       for (const point of navigationSeries.get(fit) ?? []) {
         const squared = (point.x - position.x) ** 2 + (point.y - position.y) ** 2;
         if (squared < distance) { nearest = point; distance = squared; }
@@ -1154,9 +1180,9 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     const position = plotPosition(e);
     if (!position) return;
     const {x, y} = position;
-    if (region || (frame.family === 'radar' && regionHit)) {
-      if (frame.family === 'gantt') regionHit ??= preparePlanRegionHit(frame);
-      return regionHit?.query(x, y);
+    if (region || frame.family === 'radar') {
+      regionHit ??= preparePlanRegionHit(frame);
+      if (region || regionHit) return regionHit?.query(x, y);
     }
     if (frame.family === 'contour') {
       // Levels share SVG paths, so index the individual projected segments on first use.
@@ -1177,6 +1203,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
       if (continuousHover === undefined) continuousHover = prepareContinuousHover(frame) ?? null;
       if (continuousHover) return continuousHover(x, y);
     }
+    preparePointerGrid();
     let best: PlanObservation | undefined, distance = 32 * 32;
     const cellX = Math.floor(x / 32), cellY = Math.floor(y / 32);
     for (let dx = -1; dx <= 1; dx++) {
@@ -1323,6 +1350,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (event.key === 'Escape') { gestures?.cancel(); activeMissing = active = undefined; refreshInteraction(true); return; }
     if (event.key === 'Enter' || event.key === ' ') { const o = point(); if (o) activate(o, 'keyboard'); return; }
     activeMissing = undefined;
+    prepareNavigation();
     const previous = point(), global = !previous || ['pie', 'donut', 'variablepie', 'sunburst', 'radialbar', 'polar', 'gauge', 'treemap', 'heatmap'].includes(frame.family), series = global ? observations : navigationSeries.get(previous.id.seriesId) ?? [];
     if ((event.key === 'Home' || event.key === 'End') && event.ctrlKey) active = (event.key === 'Home' ? observations[0] : observations[observations.length - 1])?.id;
     else if (frame.family !== 'gantt' && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
@@ -1613,6 +1641,6 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     exportCsv: settings => destroyed ? invalid('DESTROYED') : exportChartCsv(data, settings),
     exportPng,
     exportPdf,
-    destroy() { if (destroyed) return; destroyed = true;domContent?.destroy();domContent=undefined;content=undefined;contentReference=undefined;contentErrors.clear();tablePage = undefined; focusLayer = undefined; focusFrame = undefined; focusDetail = undefined; intervalFocus = undefined; focusBySeries.clear(); renderedPaths.clear(); gestures?.destroy(); ganttEditor?.destroy(); ganttEditor = undefined; networkEditor?.destroy(); networkEditor = undefined; axisZoom?.destroy(); axisZoom = undefined; motion.destroy(); channel?.leave(); exports.forEach(controller => controller.abort()); exports.clear(); observer.disconnect(); if (raf) win.cancelAnimationFrame(raf); if (scrollFrame) win.cancelAnimationFrame(scrollFrame); if (ganttScrollFrame) win.cancelAnimationFrame(ganttScrollFrame); removeListeners(); win.removeEventListener('scroll', scrollDetail); win.removeEventListener('resize', scrollDetail); clearInteractionIndices(); regionHit = undefined; seriesRanks = new Uint32Array(0); navigationGroups = [];root.remove();for(const element of [drawing,rowScroll,legend,detail,table,plotRegion,chartArea,root])element.replaceChildren();mount=Object.freeze({instanceId:id}); },
+    destroy() { if (destroyed) return; destroyed = true;domContent?.destroy();domContent=undefined;content=undefined;contentReference=undefined;contentErrors.clear();tablePage = undefined; focusLayer = undefined; focusFrame = undefined; focusDetail = undefined; intervalFocus = undefined; focusBySeries.clear(); renderedPaths.clear(); circleDrawing = undefined; gestures?.destroy(); ganttEditor?.destroy(); ganttEditor = undefined; networkEditor?.destroy(); networkEditor = undefined; axisZoom?.destroy(); axisZoom = undefined; motion.destroy(); channel?.leave(); exports.forEach(controller => controller.abort()); exports.clear(); observer.disconnect(); if (raf) win.cancelAnimationFrame(raf); if (scrollFrame) win.cancelAnimationFrame(scrollFrame); if (ganttScrollFrame) win.cancelAnimationFrame(ganttScrollFrame); removeListeners(); win.removeEventListener('scroll', scrollDetail); win.removeEventListener('resize', scrollDetail); clearInteractionIndices(); root.remove();for(const element of [drawing,rowScroll,legend,detail,table,plotRegion,chartArea,root])element.replaceChildren();mount=Object.freeze({instanceId:id}); },
   } };
 }

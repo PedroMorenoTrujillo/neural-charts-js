@@ -1,9 +1,9 @@
 {
-  "version": "0.3.1",
-  "archive": "vendor/neural-charts-core-0.3.1-067ff1248117.tgz",
-  "sha256": "067ff1248117dcfe276a76b45fce48e0358b4cbf886ce11c214693ffee39c5d2",
-  "integrity": "sha512-7DmuFnRTP5YIycZ2c01nODFvqmiarH95CdFIaMPMBRC6Db6GiotpWLwyGuEMifEV+ROUOveP6xa4l7Pxdc/r+A==",
-  "tarball": "https://registry.npmjs.org/@neural-charts/core/-/core-0.3.1.tgz",
+  "version": "0.3.2",
+  "archive": "vendor/neural-charts-core-0.3.2-89a237f42140.tgz",
+  "sha256": "89a237f42140c3dc79f7166535a84131058cbee1cd2bf4e83914da6287b026d7",
+  "integrity": "sha512-F7jqvipXbSlSC5eKMPhDaiFKE0Y+EsufRk/I0n5KhI9KmhGMFGzELBoHaBqHhC7Gci012PjUrhH+qDYq3ZrpIA==",
+  "tarball": "https://registry.npmjs.org/@neural-charts/core/-/core-0.3.2.tgz",
   "published": true,
-  "ownerHead": "af259173671db746f00259d0fc2e27e19478b363"
+  "ownerHead": "af04d277c979f456dcc1c267d8aa90738a42af85"
 }
