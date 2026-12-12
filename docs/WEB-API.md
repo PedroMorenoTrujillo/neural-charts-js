@@ -34,6 +34,10 @@ const space: ChartSpaceOptions = {
 | `frame` | Show the reference frame | Mostrar el marco de referencia |
 | `zAxis` | `title`, `domain`, `reversed`, `visible` | Título, dominio, sentido y visibilidad del eje de profundidad |
 
+The titles `axes.x.title`, `axes.y.title` and `space.zAxis.title` follow the outer edges as the camera rotates. Z measures depth in XYZ scatter plots and height in surfaces and matrices. A domain of `[0, 80]` gives ticks at 0, 20, 40, 60 and 80. When space is tight, endpoints and the midpoint take priority. Extruded pie, funnel and pyramid charts have no Cartesian axes.
+
+Los títulos `axes.x.title`, `axes.y.title` y `space.zAxis.title` siguen las aristas exteriores al girar la cámara. En la dispersión XYZ, Z mide la profundidad. En superficies y matrices mide la altura. Con un dominio `[0, 80]` se marcan 0, 20, 40, 60 y 80. Si falta espacio se priorizan los extremos y el punto medio. Los sectores, embudos y pirámides con volumen se muestran sin ejes cartesianos.
+
 Web's `ChartController` exposes `getSpaceCamera()` (undefined in 2D), `setSpaceCamera({rotation: 35})` (partial update) and `resetSpaceCamera()`. The `neural-chart-camera-change` event carries the applied camera in `detail`. For declarative updates replace `options.space.camera` immutably.
 
 En Web, `getSpaceCamera()` devuelve la cámara actual o `undefined` en 2D. `setSpaceCamera({rotation: 35})` modifica solo el giro y `resetSpaceCamera()` recupera la cámara inicial. El evento `neural-chart-camera-change` entrega la cámara aplicada en `detail`. En las integraciones declarativas, actualiza `options.space.camera` creando un objeto nuevo.
