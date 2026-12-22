@@ -14,7 +14,7 @@ import { themeTokens } from './theme.js';
 import { componentDash } from './component-lines.js';
 import { axisLabelLines, axisLabelIndices } from './axis-labels.js';
 import { cellTextOnSurface, hexChannels, textColorOnSurface } from './text-contrast.js';
-import {intervalLabelBounds, markerFocusShape, observationBars, observationCircles, observationDetails, observationShape} from './observation-shape.js';
+import {intervalLabelBounds, markerFocusShape, observationBars, observationCircles, observationDetails, observationShape, sectorOffsetFor} from './observation-shape.js';
 import {dumbbellEndpoint, gradientDefinition, pointColors, seriesStyles, markerElement, markerPaint, patternDefinition} from './series-style.js';
 import {contentText,titleContext} from './content.js';
 import type {ChartContentPorts,ChartSvgContentTargets,ChartAxisLabelContext,ChartDataLabelContext} from './content.js';
@@ -852,7 +852,7 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
       for (const point of single) {
         const hit = point.hit;
         if (hit?.type !== 'sector') continue;
-        const shape = observationShape(point, undefined, undefined, -Math.PI / 2);
+        const shape = observationShape(point, undefined, undefined, sectorOffsetFor(family));
         if (!shape) continue;
         const depth = Math.round(hit.innerRadius / (hit.radius - hit.innerRadius));
         const index = positionsByRing.get(depth) ?? 0;
@@ -1011,7 +1011,7 @@ export function chartSvg(frame: PlanFrame, options: ChartOptions, instanceId: st
     const polarMark = radarMarkBySeries?.get(o.id.seriesId);
     const selectedShape = emphasized && ((family === 'scatter' || numericLayers?.get(o.id.seriesId) === 'scatter' || polarMark === 'scatter') && circle && style
       ? markerFocusShape(circle.cx, circle.cy, style.markerRadius ?? circle.radius, style.marker)
-      : observationShape(o, bar ?? heatmapRasterBar(frame,o), circle, sunburst ? -Math.PI / 2 : 0));
+      : observationShape(o, bar ?? heatmapRasterBar(frame,o), circle, sectorOffsetFor(family)));
     if (detail?.type === 'range') {
       const {top,bottom,horizontal:horizontalDetail}=detail;
       for (const edge of top === bottom ? [top] : [top, bottom]) {

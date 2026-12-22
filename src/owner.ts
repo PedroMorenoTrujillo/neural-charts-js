@@ -39,7 +39,7 @@ import {ownContent,contentKeys,contentText,titleContext,legendContext} from './c
 import type {ChartContentPorts,ChartContentKey,ChartContentFor,ChartContentHost,ChartSvgContentTargets,ChartAxisLabelContext,ChartDataLabelContext,ChartTooltipContext,ChartTooltipRow} from './content.js';
 import {createDomContentOwner} from './dom-content.js';
 import {ensureChartStyles} from './styles.js';
-import {intervalLabelBounds, markerFocusShape, observationBars, observationCircles, observationDetails, observationShape} from './observation-shape.js';
+import {intervalLabelBounds, markerFocusShape, observationBars, observationCircles, observationDetails, observationShape, sectorOffsetFor} from './observation-shape.js';
 import {prepareContinuousHover} from './continuous-hover.js';
 import {horizontalViewportScroll, viewportZoomLevel} from './viewport-scroll.js';
 import {plotActivation} from './plot-activation.js';
@@ -369,8 +369,9 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if ((frame.family === 'scatter' || frame.mixedNumeric) && circle && style) {
       return markerFocusShape(circle.cx, circle.cy, style.markerRadius ?? circle.radius, style.marker);
     }
-    return observationShape(o, intervalFocus?.get(seriesId)?.get(pointId) ?? geometry.bars.get(pointId), circle);
+    return observationShape(o, intervalFocus?.get(seriesId)?.get(pointId) ?? geometry.bars.get(pointId), circle, sectorOffsetFor(frame.family));
   }
+  let sectorKeyboard = false;
   function overlay(): void {
     const layer = focusLayer;
     if (!layer) return;
@@ -437,6 +438,14 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
             layer.append(svgElement(tag, {...attributes, 'data-dumbbell-focus':endpoint, fill:'none', stroke:paint, 'stroke-width':2.5}));
           } else layer.append(svgElement('circle', {cx:circle.cx, cy:circle.cy, r:circle.radius, fill:surface, stroke:paint, 'stroke-width':2.5}));
         }
+      } else if (shape && o.hit?.type === 'sector' && sectorOffsetFor(family)) {
+        const selected = selection.some(id => samePoint(id, o.id));
+        const state = selected ? 'selected' : sectorKeyboard ? 'focus' : 'hover';
+        layer.append(svgElement(shape.tag, {...shape.attributes, 'data-sector-state':state, fill:surface,
+          'fill-opacity':selected ? .12 : .24, stroke:surface, 'stroke-width':selected ? 4 : 2, 'stroke-linejoin':'round'}));
+        if (selected || sectorKeyboard) layer.append(svgElement(shape.tag, {...shape.attributes, fill:'none',
+          stroke:themeTokens(options).foreground, 'stroke-width':selected ? 2 : 1.5,
+          ...(selected ? {} : {'stroke-dasharray':'4 3'}), 'stroke-linejoin':'round'}));
       } else if (shape) {
         layer.append(svgElement(shape.tag, {...shape.attributes, fill: commands ? 'none' : surface,
           'fill-opacity': .16, stroke: paint, 'stroke-width': 3, 'stroke-linejoin': 'round'}));
@@ -1223,6 +1232,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   function activate(o: PlanObservation, source: 'pointer' | 'keyboard'): void {
     activeMissing = undefined;
     const event = Object.freeze({ id: o.id, observation: o, source, revision });
+    sectorKeyboard = source === 'keyboard';
     const next = selection.some(id => samePoint(id, o.id)) ? undefined : o.id; active = next;
     const proposed = next ? Object.freeze([next]) : Object.freeze([]);
     if (options.selectedPoints === undefined) selection = proposed;
@@ -1243,6 +1253,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   const move = (e: PointerEvent) => {
     if (spaceGestures.move(e)) return;
     if (e.pointerType === 'touch' || destroyed || gestures?.active() || networkEditor?.active()) return;
+    sectorKeyboard = false;
     const missing = missingTarget(e);
     const next = missing === undefined ? locate(e, true)?.id : undefined;
     if (missing === activeMissing && (next === active || samePoint(active, next))) return;
@@ -1252,9 +1263,9 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
   };
   const leave = (event: PointerEvent) => {
     if (event.relatedTarget instanceof win.Node && detail.contains(event.relatedTarget)) return;
-    if (!gestures?.active() && !networkEditor?.active() && (activeMissing !== undefined || doc.activeElement !== root)) {
+    if (!gestures?.active() && !networkEditor?.active() && (activeMissing !== undefined || doc.activeElement !== root || (!sectorKeyboard && sectorOffsetFor(frame.family)))) {
       activeMissing = undefined;
-      active = selection[0];
+      active = sectorOffsetFor(frame.family) ? undefined : selection[0];
       refreshInteraction();
     }
   };
@@ -1351,6 +1362,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     if (event.key === 'Enter' || event.key === ' ') { const o = point(); if (o) activate(o, 'keyboard'); return; }
     activeMissing = undefined;
     prepareNavigation();
+    sectorKeyboard = true;
     const previous = point(), global = !previous || ['pie', 'donut', 'variablepie', 'sunburst', 'radialbar', 'polar', 'gauge', 'treemap', 'heatmap'].includes(frame.family), series = global ? observations : navigationSeries.get(previous.id.seriesId) ?? [];
     if ((event.key === 'Home' || event.key === 'End') && event.ctrlKey) active = (event.key === 'Home' ? observations[0] : observations[observations.length - 1])?.id;
     else if (frame.family !== 'gantt' && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
@@ -1429,6 +1441,13 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
     ...scrollports.map(({node}) => [node, 'scroll', scrollDetail, passive] as const),
     [root, 'click', click],
     [root, 'keydown', key],
+    [root, 'blur', () => {
+      if (sectorOffsetFor(frame.family) && active) {
+        active = undefined;
+        sectorKeyboard = false;
+        refreshInteraction();
+      }
+    }],
     [table, 'toggle', tableToggled],
   ]);
   const removeListeners = () => { spaceGestures.destroy(); removeChartListeners(); };
@@ -1444,7 +1463,7 @@ export function createChartWithPlanner(planner: ChartPlanner, host: HTMLElement,
         if (label.getAttribute('visibility') === 'hidden') hiddenLabels.add(index);
       });
     }
-    return serializeChartExport(frame,options,id,active,selection,{...settings,...(!Object.hasOwn(settings,'content')&&content?{content}:{})},options.width??measureHost(),colorsByPoint,hiddenLabels);
+    return serializeChartExport(frame,options,id,sectorOffsetFor(frame.family) ? undefined : active,selection,{...settings,...(!Object.hasOwn(settings,'content')&&content?{content}:{})},options.width??measureHost(),colorsByPoint,hiddenLabels);
   }
   function describeZoomLevel(): void {
     if (!zoomFormat || zoomLocale !== options.locale) {
