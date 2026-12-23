@@ -330,3 +330,21 @@ test('text contrast reaches a neutral when no intermediate tone passes against a
   assert.equal(textColorOnSurface('#ffffff','#777777',false),'#000000');
   assert.equal(textColorOnSurface('#000000','#747474',true),'#ffffff');
 });
+
+test('selected circular sectors export from noon with the original inner radius and half-turn',()=>{
+  const parts=[{id:'east',label:'East',value:50},{id:'west',label:'West',value:50}];
+  for(const type of ['pie','donut','variablepie','sunburst']){
+    const data=type==='sunburst'?{type,root:{id:'all',label:'All',children:parts}}:
+      {type,data:type==='variablepie'?parts.map(p=>({...p,z:4})):parts};
+    const planned=frame(data);
+    const point=planned.observations.find(row=>row.id.pointId==='east');
+    const {cx,cy,radius,innerRadius}=point.hit;
+    const svg=serializeChartExport(planned,{},'sector-'+type,undefined,[point.id],{composition:'plot'});
+    const outline=svg.match(/<path data-observation="\d+" d="([^"]+)" fill-rule="evenodd" fill="none" stroke="[^"]+" stroke-width="2.5"/)?.[1];
+    assert.ok(outline,type);
+    const [x,y]=outline.slice(1).split('A')[0].split(',').map(Number);
+    assert.ok(Math.abs(x-cx)<1e-8 && Math.abs(y-(cy-radius))<1e-8,type);
+    assert.ok(outline.includes('A'+radius+','+radius+' 0 0,1 '));
+    if(innerRadius)assert.ok(outline.includes('A'+innerRadius+','+innerRadius+' 0 0,0 '));
+  }
+});

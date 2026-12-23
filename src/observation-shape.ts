@@ -2,6 +2,11 @@ import type {PlanBar, PlanCircle, PlanCommand, PlanFrame, PlanObservation} from 
 
 type FocusShape = {tag:'rect' | 'circle' | 'polygon' | 'path'; attributes:Record<string, number | string>};
 
+// Core's circular sweeps start at twelve o'clock. SVG arcs use the positive x axis.
+export function sectorOffsetFor(family: PlanFrame['family']): number {
+  return family === 'pie' || family === 'donut' || family === 'variablepie' || family === 'sunburst' ? -Math.PI / 2 : 0;
+}
+
 export function observationShape(o: PlanObservation, bar?: PlanBar, circle?: PlanCircle, sectorOffset = 0): FocusShape | undefined {
   if (bar && bar.width > 0 && bar.height > 0) return {
     tag:'rect', attributes:{x:bar.x, y:bar.y, width:bar.width, height:bar.height},
@@ -19,9 +24,9 @@ export function observationShape(o: PlanObservation, bar?: PlanBar, circle?: Pla
   };
   if (hit?.type === 'sector') {
     const {cx, cy, radius, innerRadius} = hit;
-    const start = hit.start + sectorOffset, end = hit.end + sectorOffset;
+    const start = hit.start + sectorOffset, sweepAngle = hit.end - hit.start;
     const circle = 2 * Math.PI;
-    const span = Math.abs(end - start) >= circle - 1e-12 ? circle : ((end - start) % circle + circle) % circle;
+    const span = Math.abs(sweepAngle) >= circle - 1e-12 ? circle : sweepAngle < 0 ? circle + sweepAngle : sweepAngle;
     if (!(span > 0 && radius > innerRadius)) return;
     const point = (r: number, angle: number) => (cx + r * Math.cos(angle)) + ',' + (cy + r * Math.sin(angle));
     const arc = (r: number, a: number, sweep: number) => span === circle
